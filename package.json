@@ -12,6 +12,8 @@
     "start": "vinext start",
     "preview": "vinext deploy --preview --dry-run",
     "deploy": "vinext deploy",
+    "cf:types": "wrangler types --env-file backend/deployment/cloudflare/worker.env.example",
+    "typecheck:worker": "tsc -p worker/tsconfig.json",
     "test": "vinext build && node --test tests/rendered-html.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate"

@@ -16,6 +16,7 @@ const eslintConfig = defineConfig([
     ".pytest_tmp*/**",
     ".wrangler/**",
     "next-env.d.ts",
+    "worker-configuration.d.ts",
   ]),
 ]);
 
