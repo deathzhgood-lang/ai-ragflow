@@ -75,6 +75,20 @@ if (-not (Test-Path -LiteralPath (Join-Path $Root ".env"))) {
     Copy-Item -LiteralPath (Join-Path $Root ".env.example") -Destination (Join-Path $Root ".env")
 }
 
+$WarmupHeaders = @{}
+$EnvFile = Join-Path $Root ".env"
+$AuthEnabledLine = Get-Content -LiteralPath $EnvFile | Where-Object { $_ -match '^AUTH_ENABLED=(.+)$' } | Select-Object -Last 1
+if ($AuthEnabledLine -and $Matches[1].Trim().ToLowerInvariant() -in @("1", "true", "yes", "on")) {
+    $ApiKeysLine = Get-Content -LiteralPath $EnvFile | Where-Object { $_ -match '^RAG_API_KEYS=(.+)$' } | Select-Object -Last 1
+    if ($ApiKeysLine) {
+        $ApiKeys = $Matches[1] | ConvertFrom-Json
+        $FirstApiKey = $ApiKeys.PSObject.Properties | Select-Object -First 1
+        if ($FirstApiKey) {
+            $WarmupHeaders["X-API-Key"] = $FirstApiKey.Name
+        }
+    }
+}
+
 $deviceOutput = (& $LlamaServer --list-devices 2>&1 | Out-String)
 $vulkanDevices = [regex]::Matches(
     $deviceOutput,
@@ -178,7 +192,7 @@ while ($BackendWait.Elapsed.TotalSeconds -lt 30) {
 $BackendWait.Stop()
 if ($BackendReady) {
     try {
-        Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/models/warmup" -Method Post -TimeoutSec 180 | Out-Null
+        Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/models/warmup" -Method Post -Headers $WarmupHeaders -TimeoutSec 180 | Out-Null
         Write-Host "BGE-M3 and reranker are ready." -ForegroundColor Green
     } catch {
         Write-Warning "Model warmup failed. Check D:\ragagent-runtime\logs\backend.err.log"
