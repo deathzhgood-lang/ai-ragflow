@@ -1,0 +1,878 @@
+"use client";
+
+import { ChangeEvent, DragEvent, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+// Empty means same-origin /api. The Cloudflare Worker forwards it to FastAPI,
+// while NEXT_PUBLIC_API_BASE remains available for a deliberately split UI/API.
+const CONFIGURED_API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
+
+function apiBase() {
+  if (CONFIGURED_API_BASE) return CONFIGURED_API_BASE;
+  if (typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+    return `http://${window.location.hostname}:8000`;
+  }
+  return "";
+}
+
+type Health = {
+  status: string;
+  llm_configured: boolean;
+  llm_local: boolean;
+  embedding_mode: "api" | "bge-m3" | "hash";
+  llm_model: string;
+  embedding_model: string;
+  embedding_profile: string;
+  reranker_enabled: boolean;
+  reranker_model?: string;
+  query_rewrite_enabled: boolean;
+  adaptive_top_k_enabled: boolean;
+  retrieval_mode: string;
+  ocr_enabled: boolean;
+  ocr_engine_available: boolean;
+  table_extraction_enabled: boolean;
+  auth_enabled: boolean;
+};
+
+type QueryPlan = {
+  route: "exact" | "factual" | "comparison" | "multi_hop" | "broad";
+  top_k: number;
+  candidate_limit: number;
+  use_query_rewrite: boolean;
+  reason: string;
+};
+
+type RouterDecision = {
+  intent: "knowledge_query" | "document_summary" | "casual_chat";
+  confidence: number;
+  reason: string;
+  workflow: string[];
+};
+
+type IndexJob = {
+  id: string;
+  status: "queued" | "running" | "completed" | "failed";
+  progress: number;
+  error?: string;
+};
+
+type DocumentItem = {
+  id: string;
+  name: string;
+  file_type: string;
+  size_bytes: number;
+  status: string;
+  page_count: number;
+  chunk_count: number;
+  embedding_profile: string;
+  warnings: string[];
+  created_at: string;
+};
+
+type Chunk = {
+  id: string;
+  index: number;
+  heading?: string;
+  page_start?: number;
+  page_end?: number;
+  char_count: number;
+  content: string;
+};
+
+type Source = {
+  chunk_id: string;
+  document_id: string;
+  document_name: string;
+  chunk_index: number;
+  heading?: string;
+  page_start?: number;
+  page_end?: number;
+  content: string;
+  score: number;
+  semantic_score: number;
+  keyword_score: number;
+  rerank_score?: number | null;
+};
+
+type ChatTurn = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  sources?: Source[];
+  grounded?: boolean;
+  mode?: string;
+  elapsed_ms?: number;
+  router?: RouterDecision;
+};
+
+type ConversationSummary = {
+  id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type ConversationDetail = ConversationSummary & {
+  messages: ChatTurn[];
+};
+
+type Tab = "chat" | "library" | "search";
+
+const DEMO_QUESTIONS = [
+  "RAG 与模型微调有什么本质区别，应该如何选择？",
+  "Transformer 为什么能并行处理序列？",
+  "AI 智能体如何防止提示注入和越权操作？",
+  "大模型项目从 PoC 到生产需要哪些技术栈？",
+];
+
+const CHAT_STORAGE_KEY = "knowledge-flow-chat-v1";
+
+function routerLabel(intent?: RouterDecision["intent"]) {
+  if (intent === "document_summary") return "文档总结";
+  if (intent === "casual_chat") return "普通聊天";
+  return "知识查询";
+}
+
+function persistedTurns(turns: ChatTurn[]) {
+  return turns.slice(-20).map((turn) => ({
+    ...turn,
+    sources: turn.sources?.slice(0, 6).map((source) => ({
+      ...source,
+      content: source.content.slice(0, 1800),
+    })),
+  }));
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${apiBase()}${path}`, init);
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const body = await response.json();
+      message = body.detail || message;
+    } catch {
+      // Keep the HTTP status message when the body is not JSON.
+    }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+}
+
+function safeScore(value: number | null | undefined) {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function scoreWidth(value: number | null | undefined) {
+  return `${Math.max(0, Math.min(100, safeScore(value) * 100))}%`;
+}
+
+function locationLabel(source: Pick<Source, "page_start" | "page_end" | "chunk_index">) {
+  if (source.page_start) {
+    return source.page_end && source.page_end !== source.page_start
+      ? `第 ${source.page_start}–${source.page_end} 页`
+      : `第 ${source.page_start} 页`;
+  }
+  return `切块 ${source.chunk_index + 1}`;
+}
+
+function Icon({ children }: { children: ReactNode }) {
+  return <span className="icon" aria-hidden="true">{children}</span>;
+}
+
+function AppLogo() {
+  return (
+    <div className="brand-mark" aria-hidden="true">
+      <span />
+      <span />
+      <span />
+    </div>
+  );
+}
+
+function AnswerText({ text, sources, onSource }: { text: string; sources: Source[]; onSource: (source: Source) => void }) {
+  const parts = text.split(/(\[\d+\])/g);
+  return (
+    <div className="answer-text">
+      {parts.map((part, index) => {
+        const match = part.match(/^\[(\d+)\]$/);
+        if (match) {
+          const source = sources[Number(match[1]) - 1];
+          return source ? (
+            <button key={`${part}-${index}`} className="citation" onClick={() => onSource(source)} aria-label={`查看来源 ${match[1]}`}>
+              {match[1]}
+            </button>
+          ) : <span key={`${part}-${index}`}>{part}</span>;
+        }
+        return <span key={`${part}-${index}`}>{part}</span>;
+      })}
+    </div>
+  );
+}
+
+export default function Home() {
+  const [tab, setTab] = useState<Tab>("chat");
+  const [health, setHealth] = useState<Health | null>(null);
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState("");
+  const [historyReady, setHistoryReady] = useState(false);
+  const [chatDocumentId, setChatDocumentId] = useState("");
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [question, setQuestion] = useState("");
+  const [chatting, setChatting] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [selectedSource, setSelectedSource] = useState<Source | null>(null);
+  const [selectedDocument, setSelectedDocument] = useState<DocumentItem | null>(null);
+  const [chunks, setChunks] = useState<Chunk[]>([]);
+  const [chunksLoading, setChunksLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("RAG 和模型微调应该如何选择？");
+  const [searchResults, setSearchResults] = useState<Source[]>([]);
+  const [searchPlan, setSearchPlan] = useState<QueryPlan | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const chatEnd = useRef<HTMLDivElement>(null);
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(null), 3600);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [nextHealth, nextDocuments] = await Promise.all([
+        api<Health>("/api/health"),
+        api<DocumentItem[]>("/api/documents"),
+      ]);
+      setHealth(nextHealth);
+      setDocuments(nextDocuments);
+      setBackendError(null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "未知错误";
+      setBackendError(message);
+      notify(`无法连接后端：${message}`);
+    }
+  }, [notify]);
+
+  const refreshConversations = useCallback(async () => {
+    const items = await api<ConversationSummary[]>("/api/conversations");
+    setConversations(items);
+    return items;
+  }, []);
+
+  const openConversation = useCallback(async (conversationId: string) => {
+    if (!conversationId) {
+      setActiveConversationId("");
+      setTurns([]);
+      setSelectedSource(null);
+      return;
+    }
+    const conversation = await api<ConversationDetail>(
+      `/api/conversations/${conversationId}`,
+    );
+    setActiveConversationId(conversation.id);
+    setTurns(conversation.messages.slice(-100));
+    const latestSources = [...conversation.messages]
+      .reverse()
+      .find((message) => message.sources?.length)?.sources;
+    setSelectedSource(latestSources?.[0] || null);
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const items = await refreshConversations();
+        if (items.length) {
+          await openConversation(items[0].id);
+          return;
+        }
+        const saved = window.localStorage.getItem(CHAT_STORAGE_KEY);
+        if (saved) {
+          const payload = JSON.parse(saved) as {
+            turns?: ChatTurn[];
+            chatDocumentId?: string;
+          };
+          if (Array.isArray(payload.turns)) setTurns(payload.turns.slice(-20));
+          if (typeof payload.chatDocumentId === "string") {
+            setChatDocumentId(payload.chatDocumentId);
+          }
+        }
+      } catch {
+        window.localStorage.removeItem(CHAT_STORAGE_KEY);
+      } finally {
+        setHistoryReady(true);
+      }
+    })();
+  }, [openConversation, refreshConversations]);
+  useEffect(() => {
+    if (!historyReady) return;
+    try {
+      window.localStorage.setItem(
+        CHAT_STORAGE_KEY,
+        JSON.stringify({
+          turns: persistedTurns(turns),
+          chatDocumentId,
+          activeConversationId,
+        }),
+      );
+    } catch {
+      // Storage quota errors should not interrupt the active conversation.
+    }
+  }, [turns, chatDocumentId, activeConversationId, historyReady]);
+  useEffect(() => {
+    if (
+      chatDocumentId
+      && documents.length
+      && !documents.some((document) => document.id === chatDocumentId)
+    ) {
+      setChatDocumentId("");
+    }
+  }, [chatDocumentId, documents]);
+  useEffect(() => { chatEnd.current?.scrollIntoView({ behavior: "smooth" }); }, [turns, chatting]);
+
+  const totalChunks = useMemo(() => documents.reduce((sum, item) => sum + item.chunk_count, 0), [documents]);
+
+  const waitForJob = async (jobId: string) => {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (Date.now() < deadline) {
+      const job = await api<IndexJob>(`/api/jobs/${jobId}`);
+      if (job.status === "completed") return;
+      if (job.status === "failed") throw new Error(job.error || "后台索引失败");
+      await new Promise((resolve) => window.setTimeout(resolve, 800));
+    }
+    throw new Error("后台索引超时，请在任务接口中检查状态");
+  };
+
+  const uploadFiles = async (files: File[]) => {
+    const accepted = files.filter((file) => /\.(pdf|docx|md|markdown|txt)$/i.test(file.name));
+    if (!accepted.length) {
+      notify("请选择 PDF、DOCX、Markdown 或 TXT 文件");
+      return;
+    }
+    setUploading(true);
+    let success = 0;
+    try {
+      const jobIds: string[] = [];
+      for (const file of accepted) {
+        const form = new FormData();
+        form.append("file", file);
+        const job = await api<IndexJob>("/api/documents/background", { method: "POST", body: form });
+        jobIds.push(job.id);
+      }
+      await Promise.all(jobIds.map(waitForJob));
+      success = jobIds.length;
+      await refresh();
+      notify(`已完成 ${success} 个文档的解析、切块与索引`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "文档处理失败");
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+
+  const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    void uploadFiles(Array.from(event.target.files || []));
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    void uploadFiles(Array.from(event.dataTransfer.files));
+  };
+
+  const loadDemo = async () => {
+    setUploading(true);
+    try {
+      await api<DocumentItem>("/api/demo/load", { method: "POST" });
+      await refresh();
+      notify("演示知识已载入，可以开始提问");
+      setTab("chat");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "载入失败");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const deleteDocument = async (document: DocumentItem) => {
+    if (!window.confirm(`确定删除“${document.name}”及其全部切块吗？`)) return;
+    try {
+      await api(`/api/documents/${document.id}`, { method: "DELETE" });
+      if (selectedDocument?.id === document.id) setSelectedDocument(null);
+      await refresh();
+      notify("文档已从知识库移除");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "删除失败");
+    }
+  };
+
+  const inspectDocument = async (document: DocumentItem) => {
+    setSelectedDocument(document);
+    setChunks([]);
+    setChunksLoading(true);
+    try {
+      setChunks(await api<Chunk[]>(`/api/documents/${document.id}/chunks`));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "切块读取失败");
+    } finally {
+      setChunksLoading(false);
+    }
+  };
+
+  const ask = async (value?: string) => {
+    const content = (value ?? question).trim();
+    if (!content || chatting) return;
+    if (!health) {
+      notify(backendError ? `后端尚未连接：${backendError}` : "后端尚未连接，请稍后重试");
+      return;
+    }
+    const userTurn: ChatTurn = { id: crypto.randomUUID(), role: "user", content };
+    const history = turns.slice(-6).map((turn) => ({ role: turn.role, content: turn.content }));
+    setTurns((current) => [...current, userTurn]);
+    setQuestion("");
+    setChatting(true);
+    try {
+      const response = await api<{
+        conversation_id: string;
+        answer: string;
+        sources: Source[];
+        grounded: boolean;
+        mode: string;
+        elapsed_ms: number;
+        router: RouterDecision;
+      }>("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: content,
+          history,
+          document_ids: chatDocumentId ? [chatDocumentId] : null,
+          conversation_id: activeConversationId || null,
+        }),
+      });
+      setActiveConversationId(response.conversation_id);
+      setTurns((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: response.answer,
+          sources: response.sources,
+          grounded: response.grounded,
+          mode: response.mode,
+          elapsed_ms: response.elapsed_ms,
+          router: response.router,
+        },
+      ]);
+      void refreshConversations();
+      if (response.sources.length) setSelectedSource(response.sources[0]);
+    } catch (error) {
+      setTurns((current) => [...current, { id: crypto.randomUUID(), role: "assistant", content: error instanceof Error ? error.message : "回答生成失败", grounded: false }]);
+    } finally {
+      setChatting(false);
+    }
+  };
+
+  const startNewConversation = () => {
+    setActiveConversationId("");
+    setTurns([]);
+    setSelectedSource(null);
+    setQuestion("");
+  };
+
+  const deleteCurrentConversation = async () => {
+    if (!activeConversationId) {
+      startNewConversation();
+      window.localStorage.removeItem(CHAT_STORAGE_KEY);
+      return;
+    }
+    if (!window.confirm("确定删除当前对话及全部历史消息吗？")) return;
+    try {
+      await api(`/api/conversations/${activeConversationId}`, {
+        method: "DELETE",
+      });
+      startNewConversation();
+      await refreshConversations();
+      window.localStorage.removeItem(CHAT_STORAGE_KEY);
+      notify("对话已删除");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "删除对话失败");
+    }
+  };
+
+  const onAskSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void ask();
+  };
+
+  const runSearch = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!searchQuery.trim() || searching) return;
+    setSearching(true);
+    try {
+      const response = await api<{ results: Source[]; plan: QueryPlan }>("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: searchQuery }),
+      });
+      setSearchResults(response.results);
+      setSearchPlan(response.plan);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "检索失败");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <button className="mobile-menu" onClick={() => setSidebarOpen((value) => !value)} aria-label="打开导航">☰</button>
+        <div className="brand">
+          <AppLogo />
+          <div>
+            <div className="brand-name">知流 AI <span>Intelligence Hub</span></div>
+            <div className="brand-subtitle">人工智能专家知识库</div>
+          </div>
+        </div>
+        <div className="system-status">
+          <span className={`status-dot ${health ? "online" : ""}`} />
+          {health ? "服务正常" : backendError ? "后端未连接" : "等待后端"}
+          <span className="status-divider" />
+          <span>{health?.llm_configured ? health.llm_model : health ? "原文摘录模式" : "正在检查服务"}</span>
+          {!health && <button className="status-retry" onClick={() => void refresh()}>重试</button>}
+        </div>
+      </header>
+
+      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+        <nav aria-label="主导航">
+          <button className={tab === "chat" ? "active" : ""} onClick={() => { setTab("chat"); setSidebarOpen(false); }}>
+            <Icon>⌁</Icon><span>知识问答</span>
+          </button>
+          <button className={tab === "library" ? "active" : ""} onClick={() => { setTab("library"); setSidebarOpen(false); }}>
+            <Icon>▤</Icon><span>文档与切块</span><b>{documents.length}</b>
+          </button>
+          <button className={tab === "search" ? "active" : ""} onClick={() => { setTab("search"); setSidebarOpen(false); }}>
+            <Icon>⌕</Icon><span>检索实验</span>
+          </button>
+        </nav>
+        <div className="sidebar-summary">
+          <div className="eyebrow">AI 专家知识库</div>
+          <div className="summary-row"><strong>{documents.length}</strong><span>份文档</span></div>
+          <div className="summary-row"><strong>{totalChunks}</strong><span>个语义切块</span></div>
+          <div className="summary-rule" />
+          <p>向量：{health?.embedding_mode === "bge-m3" ? "BGE-M3 本地语义向量" : health?.embedding_mode === "api" ? health.embedding_model : "轻量哈希向量"}</p>
+          <p>重排：{health?.reranker_enabled ? "BGE 交叉编码重排" : "未启用"}</p>
+          <p>文档：{health?.ocr_enabled ? `OCR ${health.ocr_engine_available ? "就绪" : "待安装引擎"}` : "OCR 未启用"} · {health?.table_extraction_enabled ? "表格结构识别" : "纯文本表格"}</p>
+          <p>生成：{health?.llm_local ? "Qwen3.5 本地推理" : health?.llm_configured ? "大模型 API" : "证据摘录演示"}</p>
+        </div>
+        <div className="sidebar-footer">
+          <span>AI Expert RAG v3.0</span>
+          <span className="kbd">知识截至 2026.07</span>
+        </div>
+      </aside>
+
+      <section className="workspace">
+        {tab === "chat" && (
+          <div className="chat-layout">
+            <section className="chat-panel">
+              <div className="section-head chat-head">
+                <div>
+                  <div className="eyebrow">AI EXPERT KNOWLEDGE</div>
+                  <h1>探索人工智能的技术全景</h1>
+                </div>
+                <div className="conversation-controls">
+                  <select
+                    value={activeConversationId}
+                    onChange={(event) => void openConversation(event.target.value)}
+                    disabled={chatting}
+                    aria-label="历史会话"
+                  >
+                    <option value="">新对话</option>
+                    {conversations.map((conversation) => (
+                      <option key={conversation.id} value={conversation.id}>
+                        {conversation.title} · {conversation.message_count} 条
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="ghost-button"
+                    onClick={startNewConversation}
+                    disabled={chatting}
+                  >
+                    新对话
+                  </button>
+                  {turns.length > 0 && (
+                    <button
+                      className="ghost-button danger-ghost"
+                      onClick={() => void deleteCurrentConversation()}
+                      disabled={chatting}
+                    >
+                      删除对话
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="conversation">
+                {turns.length === 0 ? (
+                  <div className="welcome-state">
+                    <div className="welcome-orbit"><AppLogo /></div>
+                    <h2>{documents.length ? "人工智能知识已就绪" : "建立你的 AI 专家知识库"}</h2>
+                    <p>{documents.length ? "从机器学习到智能体工程，回答均基于已核验知识并附带证据。" : "上传人工智能资料，体验解析、切块、检索与带引用回答的完整流程。"}</p>
+                    {!documents.length ? (
+                      <div className="welcome-actions">
+                        <button className="primary-button" onClick={loadDemo} disabled={uploading}><Icon>＋</Icon>{uploading ? "正在建立索引…" : "载入演示知识"}</button>
+                        <button className="secondary-button" onClick={() => setTab("library")}><Icon>⇧</Icon>上传我的文档</button>
+                      </div>
+                    ) : (
+                      <div className="question-grid">
+                        {DEMO_QUESTIONS.map((item) => <button key={item} onClick={() => void ask(item)}>{item}<span>↗</span></button>)}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="turn-list">
+                    {turns.map((turn) => (
+                      <article key={turn.id} className={`turn ${turn.role}`}>
+                        <div className="avatar">{turn.role === "user" ? "你" : <AppLogo />}</div>
+                        <div className="turn-body">
+                          <div className="turn-label">{turn.role === "user" ? "你的问题" : "AI 专家回答"}</div>
+                          {turn.role === "assistant" ? (
+                            <AnswerText text={turn.content} sources={turn.sources || []} onSource={setSelectedSource} />
+                          ) : <div className="answer-text">{turn.content}</div>}
+                          {turn.role === "assistant" && (
+                            <div className="answer-meta">
+                              {turn.router?.intent === "casual_chat" ? (
+                                <span className="router-casual">普通聊天 · 未访问知识库</span>
+                              ) : (
+                                <span className={turn.grounded ? "grounded" : "ungrounded"}>
+                                  {turn.grounded ? "✓ 已通过知识库校验" : "! 证据不足"}
+                                </span>
+                              )}
+                              {turn.router && (
+                                <span
+                                  className={`router-badge ${turn.router.intent}`}
+                                  title={turn.router.reason}
+                                >
+                                  {routerLabel(turn.router.intent)}
+                                </span>
+                              )}
+                              {turn.sources?.length ? <span>{turn.sources.length} 条引用</span> : null}
+                              {turn.elapsed_ms ? <span>{(turn.elapsed_ms / 1000).toFixed(2)} s</span> : null}
+                              {turn.mode === "extractive-demo" ? <span>未调用大模型</span> : null}
+                            </div>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                    {chatting && (
+                      <article className="turn assistant loading-turn">
+                        <div className="avatar"><AppLogo /></div>
+                        <div className="turn-body"><div className="turn-label">正在判断意图并执行工作流</div><div className="thinking"><i /><i /><i /></div></div>
+                      </article>
+                    )}
+                    <div ref={chatEnd} />
+                  </div>
+                )}
+              </div>
+
+              <form className="composer" onSubmit={onAskSubmit}>
+                <div className="composer-scope">
+                  <label htmlFor="chat-document-scope">问答范围</label>
+                  <select
+                    id="chat-document-scope"
+                    value={chatDocumentId}
+                    onChange={(event) => setChatDocumentId(event.target.value)}
+                    disabled={chatting || !documents.length}
+                  >
+                    <option value="">全部知识库</option>
+                    {documents.map((document) => (
+                      <option key={document.id} value={document.id}>{document.name}</option>
+                    ))}
+                  </select>
+                  {chatDocumentId && <span>可直接输入“总结这份文档”</span>}
+                </div>
+                <textarea
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void ask();
+                    }
+                  }}
+                  placeholder={
+                    health
+                      ? documents.length
+                        ? "询问知识、总结所选文档，或直接和助手聊天…"
+                        : "可以先普通聊天；知识查询前请载入文档"
+                      : "等待后端服务连接"
+                  }
+                  disabled={!health || chatting}
+                  rows={2}
+                  aria-label="输入问题"
+                />
+                <button type="submit" disabled={!question.trim() || chatting || !health} aria-label="发送问题">↑</button>
+                <div className="composer-note">
+                  <span>Router Agent</span><span>•</span>
+                  <span>{chatDocumentId ? "限定所选文档" : "自动选择工作流"}</span>
+                </div>
+              </form>
+            </section>
+
+            <aside className="evidence-panel">
+              <div className="evidence-head">
+                <div><div className="eyebrow">SOURCE GROUNDING</div><h2>证据原文</h2></div>
+                {selectedSource && <span className="score-pill">相关度 {Math.round(safeScore(selectedSource.score) * 100)}%</span>}
+              </div>
+              {selectedSource ? (
+                <div className="evidence-content">
+                  <div className="source-file">
+                    <div className={`file-icon ${selectedSource.document_name.split(".").pop()?.toLowerCase() || "txt"}`}>{selectedSource.document_name.split(".").pop()?.toUpperCase()}</div>
+                    <div><strong>{selectedSource.document_name}</strong><span>{locationLabel(selectedSource)}{selectedSource.heading ? ` · ${selectedSource.heading}` : ""}</span></div>
+                  </div>
+                  <blockquote>{selectedSource.content}</blockquote>
+                  <div className="score-detail">
+                    <div><span>综合相关度</span><b>{safeScore(selectedSource.score).toFixed(3)}</b><i><em style={{ width: scoreWidth(selectedSource.score) }} /></i></div>
+                    <div><span>语义相似度</span><b>{safeScore(selectedSource.semantic_score).toFixed(3)}</b><i><em style={{ width: scoreWidth(selectedSource.semantic_score) }} /></i></div>
+                    <div><span>关键词匹配</span><b>{safeScore(selectedSource.keyword_score).toFixed(3)}</b><i><em style={{ width: scoreWidth(selectedSource.keyword_score) }} /></i></div>
+                    {typeof selectedSource.rerank_score === "number" && <div><span>重排相关度</span><b>{safeScore(selectedSource.rerank_score).toFixed(3)}</b><i><em style={{ width: scoreWidth(selectedSource.rerank_score) }} /></i></div>}
+                  </div>
+                </div>
+              ) : (
+                <div className="empty-evidence"><span>“</span><p>回答中的引用会在这里展示对应原文与检索分数。</p></div>
+              )}
+            </aside>
+          </div>
+        )}
+
+        {tab === "library" && (
+          <div className="page-content">
+            <div className="section-head">
+              <div><div className="eyebrow">AI KNOWLEDGE BASE</div><h1>文档与切块</h1><p>构建可追溯的人工智能知识体系，每份资料都经过结构识别、语义切分和向量索引。</p></div>
+              <button className="secondary-button" onClick={loadDemo} disabled={uploading}><Icon>✦</Icon>载入演示文档</button>
+            </div>
+            <div
+              className={`dropzone ${dragging ? "dragging" : ""}`}
+              onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+            >
+              <input ref={fileInput} type="file" multiple accept=".pdf,.docx,.md,.markdown,.txt" onChange={onFileChange} />
+              <div className="upload-symbol">⇧</div>
+              <div><strong>{uploading ? "正在解析、切块并建立索引…" : "拖放文档到这里"}</strong><span>PDF · Word · Markdown · TXT，单文件最大 30 MB</span></div>
+              <button className="primary-button" onClick={() => fileInput.current?.click()} disabled={uploading}>{uploading ? "处理中" : "选择文件"}</button>
+              {uploading && <div className="upload-progress"><i /></div>}
+            </div>
+
+            <div className="library-toolbar">
+              <h2>已索引文档 <span>{documents.length}</span></h2>
+              <div className="library-stats"><span>{totalChunks} 个切块</span><span>{formatBytes(documents.reduce((sum, item) => sum + item.size_bytes, 0))}</span></div>
+            </div>
+            {documents.length ? (
+              <div className="document-list">
+                {documents.map((document) => (
+                  <article key={document.id} className="document-card">
+                    <button className="document-main" onClick={() => void inspectDocument(document)}>
+                      <div className={`file-icon ${document.file_type}`}>{document.file_type.toUpperCase()}</div>
+                      <div className="document-info">
+                        <div className="document-title"><strong>{document.name}</strong><span className="ready-dot">已就绪</span></div>
+                        <div className="document-meta">
+                          <span>{formatBytes(document.size_bytes)}</span><span>·</span>
+                          {document.page_count > 0 && <><span>{document.page_count} 页</span><span>·</span></>}
+                          <span>{document.chunk_count} 个切块</span><span>·</span><span>{formatDate(document.created_at)}</span>
+                        </div>
+                        {document.warnings.map((warning) => <div key={warning} className="warning-line">! {warning}</div>)}
+                      </div>
+                      <span className="inspect-label">检查切块 →</span>
+                    </button>
+                    <button className="delete-button" onClick={() => void deleteDocument(document)} aria-label={`删除 ${document.name}`}>×</button>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-library"><div>▤</div><h3>AI 知识库还是空的</h3><p>上传论文、技术文档或 Markdown 专题知识开始构建。</p></div>
+            )}
+          </div>
+        )}
+
+        {tab === "search" && (
+          <div className="page-content search-page">
+            <div className="section-head">
+              <div><div className="eyebrow">AI RETRIEVAL LAB</div><h1>检索实验</h1><p>直接检查 AI 技术问题召回了哪些知识切块，以及语义、关键词与重排得分。</p></div>
+              <div className="method-badge">{health?.retrieval_mode || "Dense + BM25 + RRF"}</div>
+            </div>
+            <form className="search-box" onSubmit={(event) => void runSearch(event)}>
+              <Icon>⌕</Icon><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="输入要检索的问题" aria-label="检索问题" />
+              <button type="submit" className="primary-button" disabled={searching || !documents.length}>{searching ? "检索中…" : "运行检索"}</button>
+            </form>
+            {!documents.length ? (
+              <div className="empty-library"><div>⌕</div><h3>没有可检索内容</h3><p>先去“文档与切块”上传知识文档。</p></div>
+            ) : searchResults.length ? (
+              <div className="results-list">
+                <div className="results-head"><strong>召回结果</strong><span>{searchPlan ? `${searchPlan.route} 路由 · top_k=${searchPlan.top_k} · 候选=${searchPlan.candidate_limit}` : "按综合相关度排序"}</span></div>
+                {searchResults.map((result, index) => (
+                  <article key={result.chunk_id} className="result-card">
+                    <div className="result-rank">{String(index + 1).padStart(2, "0")}</div>
+                    <div className="result-body">
+                      <div className="result-source"><strong>{result.document_name}</strong><span>{locationLabel(result)}{result.heading ? ` · ${result.heading}` : ""}</span></div>
+                      <p>{result.content}</p>
+                      <div className="result-scores">
+                        <span>综合 <b>{safeScore(result.score).toFixed(3)}</b></span>
+                        <span>语义 <b>{safeScore(result.semantic_score).toFixed(3)}</b></span>
+                        <span>关键词 <b>{safeScore(result.keyword_score).toFixed(3)}</b></span>
+                        {typeof result.rerank_score === "number" && <span>重排 <b>{safeScore(result.rerank_score).toFixed(3)}</b></span>}
+                        <i><em style={{ width: scoreWidth(result.score) }} /></i>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="search-placeholder"><div className="radar"><i /><i /><i /></div><h3>准备检查召回质量</h3><p>点击“运行检索”，查看向量相似度、关键词分数和最终排序。</p></div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {selectedDocument && (
+        <div className="drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) setSelectedDocument(null); }}>
+          <aside className="chunk-drawer" aria-label="切块检查器">
+            <div className="drawer-head">
+              <div><div className="eyebrow">CHUNK INSPECTOR</div><h2>{selectedDocument.name}</h2><p>{selectedDocument.chunk_count} 个切块 · 目标约 900 字符 · 120 字符重叠</p></div>
+              <button onClick={() => setSelectedDocument(null)} aria-label="关闭">×</button>
+            </div>
+            <div className="chunk-legend"><span><i className="heading-color" />识别标题</span><span><i className="body-color" />正文内容</span><span>字符数用于检查切分是否均衡</span></div>
+            <div className="chunk-list">
+              {chunksLoading ? <div className="drawer-loading"><i /><span>读取切块…</span></div> : chunks.map((chunk) => (
+                <article key={chunk.id} className="chunk-card">
+                  <div className="chunk-top"><strong>CHUNK {String(chunk.index + 1).padStart(2, "0")}</strong><span>{chunk.page_start ? `第 ${chunk.page_start} 页 · ` : ""}{chunk.char_count} 字符</span></div>
+                  {chunk.heading && <h3>{chunk.heading}</h3>}
+                  <p>{chunk.content.replace(chunk.heading ? `${chunk.heading}\n` : "", "")}</p>
+                </article>
+              ))}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {toast && <div className="toast"><span>i</span>{toast}</div>}
+    </main>
+  );
+}

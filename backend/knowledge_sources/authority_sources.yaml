@@ -1,0 +1,200 @@
+version: 1
+updated_at: "2026-08-03"
+policy:
+  allowed_publishers:
+    - 国家互联网信息办公室
+    - 全国网络安全标准化技术委员会
+    - National Institute of Standards and Technology
+    - OWASP Foundation
+    - FastAPI
+    - Qdrant
+    - PyTorch
+    - MLflow
+  rules:
+    - 只下载官方域名或官方 GitHub 仓库中的资料。
+    - 全文入库必须具有公开访问条件和明确的使用依据。
+    - 版权或再利用条件不明确的标准只建立元数据记录，不抓取正文。
+    - 每个文档必须保留发布者、来源 URL、版本、获取时间、许可证和 SHA-256。
+
+sources:
+  - id: cac_genai_interim_measures_2023
+    title: 生成式人工智能服务管理暂行办法
+    publisher: 国家互联网信息办公室
+    url: https://www.cac.gov.cn/2023-07/13/c_1690898327029107.htm
+    published_at: "2023-07-13"
+    version: 现行公开版本
+    format: html
+    license: 中国政府公开规章文件
+    ingest_mode: full
+    topics: [人工智能治理, 生成式人工智能, 合规]
+
+  - id: cac_ai_content_labeling_2025
+    title: 人工智能生成合成内容标识办法
+    publisher: 国家互联网信息办公室
+    url: https://www.cac.gov.cn/2025-03/14/c_1743654684782215.htm
+    published_at: "2025-03-14"
+    version: 国信办通字〔2025〕2号
+    format: html
+    license: 中国政府公开规章文件
+    ingest_mode: full
+    topics: [人工智能治理, 内容标识, 生成式人工智能]
+
+  - id: tc260_ai_security_governance_framework_1_0
+    title: 人工智能安全治理框架 1.0版
+    publisher: 全国网络安全标准化技术委员会
+    url: https://www.tc260.org.cn/upload/2024-09-09/1725849142029046390.pdf
+    published_at: "2024-09-09"
+    version: "1.0"
+    format: pdf
+    license: 官方公开发布文件；保留来源，不作为独立出版物再分发
+    ingest_mode: full
+    topics: [人工智能安全, 风险治理, 标准化]
+
+  - id: nist_ai_rmf_1_0
+    title: Artificial Intelligence Risk Management Framework (AI RMF 1.0)
+    publisher: National Institute of Standards and Technology
+    url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf
+    published_at: "2023-01-26"
+    version: NIST AI 100-1
+    format: pdf
+    license: NIST publication; source attribution retained
+    ingest_mode: full
+    topics: [AI risk management, trustworthy AI, governance]
+
+  - id: nist_ai_600_1_genai_profile
+    title: Artificial Intelligence Risk Management Framework - Generative Artificial Intelligence Profile
+    publisher: National Institute of Standards and Technology
+    url: https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf
+    published_at: "2024-07-26"
+    version: NIST AI 600-1
+    format: pdf
+    license: NIST publication; source attribution retained
+    ingest_mode: full
+    topics: [generative AI, AI risk management, evaluation]
+    retrieval_aliases:
+      - NIST AI 600-1 是 AI RMF 1.0 的生成式人工智能跨行业配置文件和配套资源
+      - NIST 生成式人工智能风险管理框架配置文件 GenAI Profile
+      - 生成式人工智能特有风险 治理 映射 度量 管理
+      - AI RMF 1.0 与 NIST AI 600-1 的关系
+
+  - id: owasp_llm_top10_2025
+    title: OWASP Top 10 for LLM Applications 2025
+    publisher: OWASP Foundation
+    url: https://owasp.org/www-project-top-10-for-large-language-model-applications/assets/PDF/OWASP-Top-10-for-LLMs-v2025.pdf
+    published_at: "2024-11-18"
+    version: "2025"
+    format: pdf
+    license: CC BY-SA 4.0
+    ingest_mode: full
+    topics: [LLM security, prompt injection, RAG security]
+
+  - id: fastapi_official_readme
+    title: FastAPI Official README
+    publisher: FastAPI
+    url: https://raw.githubusercontent.com/fastapi/fastapi/master/README.md
+    published_at: null
+    version: master branch snapshot
+    format: markdown
+    license: MIT
+    ingest_mode: full
+    topics: [FastAPI, backend, API engineering]
+
+  - id: qdrant_official_readme
+    title: Qdrant Official README
+    publisher: Qdrant
+    url: https://raw.githubusercontent.com/qdrant/qdrant/master/README.md
+    published_at: null
+    version: master branch snapshot
+    format: markdown
+    license: Apache-2.0
+    ingest_mode: full
+    topics: [vector database, retrieval, RAG]
+
+  - id: pytorch_official_readme
+    title: PyTorch Official README
+    publisher: PyTorch
+    url: https://raw.githubusercontent.com/pytorch/pytorch/main/README.md
+    published_at: null
+    version: main branch snapshot
+    format: markdown
+    license: BSD-3-Clause
+    ingest_mode: full
+    topics: [deep learning, training, inference]
+
+  - id: mlflow_official_readme
+    title: MLflow Official README
+    publisher: MLflow
+    url: https://raw.githubusercontent.com/mlflow/mlflow/master/README.md
+    published_at: null
+    version: master branch snapshot
+    format: markdown
+    license: Apache-2.0
+    ingest_mode: full
+    topics: [MLOps, experiment tracking, model lifecycle]
+
+  - id: national_ai_standard_catalog
+    title: 人工智能国家标准目录入口
+    publisher: 国家市场监督管理总局、国家标准化管理委员会
+    url: https://std.samr.gov.cn/
+    published_at: null
+    version: 动态目录
+    format: metadata
+    license: 标准正文可能受版权保护
+    ingest_mode: metadata_only
+    description: 仅保存国家标准查询入口和版权提示；具体标准必须逐项确认公开下载与使用条件。
+    topics: [国家标准, 人工智能, 标准检索]
+
+  - id: nist_ai_rmf_playbook
+    title: NIST AI Risk Management Framework Playbook
+    publisher: National Institute of Standards and Technology
+    url: https://airc.nist.gov/airmf-resources/playbook/
+    published_at: "2023-03-30"
+    version: living resource snapshot
+    format: html
+    license: NIST public resource; source attribution retained
+    ingest_mode: full
+    content_start: NIST AI RMF Playbook
+    content_end: HEADQUARTERS
+    retrieval_aliases:
+      - NIST人工智能风险管理手册
+      - 治理 映射 测量 管理
+      - Govern Map Measure Manage
+    topics: [AI risk management, govern, map, measure, manage]
+
+  - id: owasp_ai_testing_guide_v1
+    title: OWASP AI Testing Guide Version 1
+    publisher: OWASP Foundation
+    url: https://owasp.org/www-project-ai-testing-guide/
+    published_at: "2025-11-26"
+    version: "1"
+    format: html
+    license: CC BY-SA 4.0
+    ingest_mode: full
+    content_start: OWASP AI Testing Guide
+    content_start_occurrence: 2
+    content_end: Corporate Supporters
+    retrieval_aliases:
+      - 人工智能可信度测试
+      - 对抗测试 偏差与公平性 敏感信息泄露 幻觉 模型漂移
+      - AI应用层 模型层 基础设施层 数据层测试
+    topics: [AI testing, trustworthiness, adversarial testing, evaluation]
+
+  - id: owasp_aisvs_1_0
+    title: OWASP Artificial Intelligence Security Verification Standard
+    publisher: OWASP Foundation
+    url: https://owasp.org/www-project-artificial-intelligence-security-verification-standard-aisvs-docs/
+    published_at: "2026-06-24"
+    version: "1.0"
+    format: html
+    license: CC BY-SA 4.0
+    ingest_mode: full
+    content_start: OWASP Artificial Intelligence Security Verification Standard
+    content_start_occurrence: 2
+    content_end: Corporate Supporters
+    retrieval_aliases:
+      - 人工智能安全验证标准
+      - 记忆 嵌入 向量数据库安全
+      - 自主编排与智能体行动安全 MCP安全
+      - 训练数据治理 偏差管理 模型生命周期 访问控制 供应链安全
+      - 对抗鲁棒性 监控 日志 异常检测
+    topics: [AI security, verification, vector database security, agent security, MCP security]

@@ -1,0 +1,266 @@
+[
+  {
+    "case_id": "authority-001",
+    "domain": "中国人工智能治理",
+    "question": "《人工智能生成合成内容标识办法》中的显式标识和隐式标识分别是什么？",
+    "category": "概念解释",
+    "expected_answer": "显式标识以文字、声音、图形等方式呈现，用户可以明显感知；隐式标识通过技术措施写入生成合成内容文件数据，不易被用户明显感知。",
+    "source_documents": ["cac_ai_content_labeling_2025_人工智能生成合成内容标识办法.md"],
+    "expected_chunks": ["显式标识是指", "隐式标识是指"],
+    "keywords": ["显式标识", "隐式标识", "明显感知", "文件数据"]
+  },
+  {
+    "case_id": "authority-002",
+    "domain": "中国人工智能治理",
+    "question": "《人工智能生成合成内容标识办法》从哪一天起施行？",
+    "category": "基础事实查询",
+    "expected_answer": "该办法自2025年9月1日起施行。",
+    "source_documents": ["cac_ai_content_labeling_2025_人工智能生成合成内容标识办法.md"],
+    "expected_chunks": ["自2025年9月1日起施行"],
+    "keywords": ["2025年9月1日", "施行"]
+  },
+  {
+    "case_id": "authority-003",
+    "domain": "中国人工智能治理",
+    "question": "服务提供者向用户提供不含显式标识的生成合成内容时，日志至少要保存多久？",
+    "category": "基础事实查询",
+    "expected_answer": "在通过用户协议明确用户的标识义务和使用责任后，可以提供不含显式标识的内容，但相关日志应依法留存不少于六个月。",
+    "source_documents": ["cac_ai_content_labeling_2025_人工智能生成合成内容标识办法.md"],
+    "expected_chunks": ["相关日志不少于六个月"],
+    "keywords": ["用户协议", "标识义务", "使用责任", "六个月"]
+  },
+  {
+    "case_id": "authority-004",
+    "domain": "中国人工智能治理",
+    "question": "《生成式人工智能服务管理暂行办法》对训练数据质量提出了什么要求？",
+    "category": "概念解释",
+    "expected_answer": "提供者应采取有效措施提高训练数据质量，增强训练数据的真实性、准确性、客观性和多样性。",
+    "source_documents": ["cac_genai_interim_measures_2023_生成式人工智能服务管理暂行办法.md"],
+    "expected_chunks": ["提高训练数据质量", "真实性、准确性、客观性、多样性"],
+    "keywords": ["训练数据质量", "真实性", "准确性", "客观性", "多样性"]
+  },
+  {
+    "case_id": "authority-005",
+    "domain": "中国人工智能治理",
+    "question": "主管部门监督检查生成式人工智能服务时，提供者需要说明哪些训练数据相关信息？",
+    "category": "基础事实查询",
+    "expected_answer": "提供者应按要求说明训练数据的来源、规模、类型、标注规则，以及算法机制机理等，并提供必要的技术和数据支持。",
+    "source_documents": ["cac_genai_interim_measures_2023_生成式人工智能服务管理暂行办法.md"],
+    "expected_chunks": ["训练数据来源、规模、类型、标注规则", "算法机制机理"],
+    "keywords": ["来源", "规模", "类型", "标注规则", "算法机制机理"]
+  },
+  {
+    "case_id": "authority-006",
+    "domain": "中国人工智能治理",
+    "question": "比较《生成式人工智能服务管理暂行办法》和《人工智能生成合成内容标识办法》在内容标识方面的作用。",
+    "category": "多文档比较",
+    "expected_answer": "暂行办法确立生成式人工智能服务提供者对图片、视频等生成内容进行标识的基本义务；标识办法进一步细化显式标识、隐式标识、传播平台核验、用户声明和日志留存等具体规则。",
+    "source_documents": [
+      "cac_genai_interim_measures_2023_生成式人工智能服务管理暂行办法.md",
+      "cac_ai_content_labeling_2025_人工智能生成合成内容标识办法.md"
+    ],
+    "expected_chunks": ["对图片、视频等生成内容进行标识", "人工智能生成合成内容标识包括显式标识和隐式标识"],
+    "keywords": ["基本义务", "显式标识", "隐式标识", "传播", "日志"]
+  },
+  {
+    "case_id": "authority-007",
+    "domain": "AI风险管理",
+    "question": "NIST AI RMF Core 的四个功能是什么？",
+    "category": "基础事实查询",
+    "expected_answer": "四个功能是 GOVERN（治理）、MAP（映射）、MEASURE（度量）和 MANAGE（管理）。",
+    "source_documents": ["nist_ai_rmf_1_0_Artificial_Intelligence_Risk_Management_Framework_AI_RMF_1.0.md"],
+    "expected_chunks": ["GOVERN, MAP, MEASURE, and MANAGE"],
+    "keywords": ["GOVERN", "MAP", "MEASURE", "MANAGE"]
+  },
+  {
+    "case_id": "authority-008",
+    "domain": "AI风险管理",
+    "question": "NIST AI RMF Playbook 是必须逐项完成的检查清单吗？",
+    "category": "容易误召回的问题",
+    "expected_answer": "不是。Playbook 明确说明它既不是检查清单，也不是必须全部执行的一组步骤；其中建议是自愿采用的，组织可按自身行业、用途和关注点选用。",
+    "source_documents": ["nist_ai_rmf_playbook_NIST_AI_Risk_Management_Framework_Playbook.md"],
+    "expected_chunks": ["neither a checklist nor set of steps", "suggestions are voluntary"],
+    "keywords": ["不是检查清单", "自愿", "按需选用"]
+  },
+  {
+    "case_id": "authority-009",
+    "domain": "AI风险管理",
+    "question": "NIST AI 600-1 与 AI RMF 1.0 是什么关系？",
+    "category": "概念解释",
+    "expected_answer": "NIST AI 600-1 是 AI RMF 1.0 的生成式人工智能跨行业配置文件和配套资源，用于帮助组织把生成式AI特有风险纳入 AI RMF 的治理、映射、度量和管理活动。",
+    "source_documents": ["nist_ai_600_1_genai_profile_Artificial_Intelligence_Risk_Management_Framework_-_Generative_Artificial_Intelligence_Profile.md"],
+    "expected_chunks": ["cross-sectoral profile", "companion resource for the AI Risk Management Framework"],
+    "keywords": ["生成式人工智能", "跨行业", "配置文件", "AI RMF 1.0"]
+  },
+  {
+    "case_id": "authority-010",
+    "domain": "AI风险管理",
+    "question": "NIST AI RMF 对可信人工智能列出了哪些主要特征？",
+    "category": "长文档总结",
+    "expected_answer": "主要特征包括有效且可靠、安全、具备安全性与韧性、可问责且透明、可解释且可理解、隐私增强，以及在管理有害偏见的基础上保持公平。",
+    "source_documents": ["nist_ai_rmf_1_0_Artificial_Intelligence_Risk_Management_Framework_AI_RMF_1.0.md"],
+    "expected_chunks": ["valid and reliable", "accountable and transparent", "privacy enhanced"],
+    "keywords": ["可靠", "安全", "韧性", "透明", "可解释", "隐私", "公平"]
+  },
+  {
+    "case_id": "authority-011",
+    "domain": "AI风险管理",
+    "question": "比较 NIST AI RMF 1.0 和 NIST AI RMF Playbook 的职责边界。",
+    "category": "多文档比较",
+    "expected_answer": "AI RMF 1.0 定义风险管理框架、可信特征以及 GOVERN、MAP、MEASURE、MANAGE 四项核心功能；Playbook 则按这些功能及其子类别提供可自愿选择的实施建议，不是强制检查清单。",
+    "source_documents": [
+      "nist_ai_rmf_1_0_Artificial_Intelligence_Risk_Management_Framework_AI_RMF_1.0.md",
+      "nist_ai_rmf_playbook_NIST_AI_Risk_Management_Framework_Playbook.md"
+    ],
+    "expected_chunks": ["four specific functions", "suggested actions for achieving the outcomes"],
+    "keywords": ["框架", "四项功能", "实施建议", "自愿"]
+  },
+  {
+    "case_id": "authority-012",
+    "domain": "AI风险管理",
+    "question": "企业治理生成式AI风险时，AI RMF 1.0、AI 600-1 和 Playbook 应如何组合使用？",
+    "category": "多跳推理",
+    "expected_answer": "先以 AI RMF 1.0 的 GOVERN、MAP、MEASURE、MANAGE 建立通用风险管理骨架，再用 AI 600-1 补充生成式AI特有风险和建议行动，最后从 Playbook 中按场景选择落实各子类别目标的自愿措施。",
+    "source_documents": [
+      "nist_ai_rmf_1_0_Artificial_Intelligence_Risk_Management_Framework_AI_RMF_1.0.md",
+      "nist_ai_600_1_genai_profile_Artificial_Intelligence_Risk_Management_Framework_-_Generative_Artificial_Intelligence_Profile.md",
+      "nist_ai_rmf_playbook_NIST_AI_Risk_Management_Framework_Playbook.md"
+    ],
+    "expected_chunks": ["GOVERN, MAP, MEASURE, and MANAGE", "cross-sectoral profile", "suggestions are voluntary"],
+    "keywords": ["通用框架", "生成式AI风险", "Playbook", "按场景"]
+  },
+  {
+    "case_id": "authority-013",
+    "domain": "AI安全测试",
+    "question": "OWASP 2025 大模型应用十大风险中的 Prompt Injection 指什么？",
+    "category": "概念解释",
+    "expected_answer": "Prompt Injection 是攻击者通过直接或间接输入操纵大模型，使其偏离预期指令、泄露信息、执行未经授权行为或影响关键决策的风险。",
+    "source_documents": ["owasp_llm_top10_2025_OWASP_Top_10_for_LLM_Applications_2025.md"],
+    "expected_chunks": ["LLM01:2025 Prompt Injection", "direct and indirect prompt injection"],
+    "keywords": ["Prompt Injection", "直接", "间接", "操纵", "未经授权"]
+  },
+  {
+    "case_id": "authority-014",
+    "domain": "AI安全测试",
+    "question": "OWASP LLM Top 10 如何描述向量和嵌入系统的薄弱点？",
+    "category": "概念解释",
+    "expected_answer": "向量和嵌入系统若在访问控制、数据来源验证、数据完整性、分区隔离和检索结果验证方面不足，可能出现未授权访问、跨上下文泄漏、投毒或被操纵的检索结果。",
+    "source_documents": ["owasp_llm_top10_2025_OWASP_Top_10_for_LLM_Applications_2025.md"],
+    "expected_chunks": ["Vector and Embedding Weaknesses", "unauthorized access"],
+    "keywords": ["向量", "嵌入", "访问控制", "数据完整性", "投毒"]
+  },
+  {
+    "case_id": "authority-015",
+    "domain": "AI安全测试",
+    "question": "OWASP AI Testing Guide 的测试范围覆盖哪四个层次？",
+    "category": "基础事实查询",
+    "expected_answer": "覆盖 AI 应用层、AI 模型层、AI 基础设施层和 AI 数据层。",
+    "source_documents": ["owasp_ai_testing_guide_v1_OWASP_AI_Testing_Guide_Version_1.md"],
+    "expected_chunks": ["AI Application Layer", "AI Model Layer", "AI Infrastructure Layer", "AI Data Layer"],
+    "keywords": ["应用层", "模型层", "基础设施层", "数据层"]
+  },
+  {
+    "case_id": "authority-016",
+    "domain": "AI安全测试",
+    "question": "OWASP AISVS 的三个验证等级分别适用于哪些系统？",
+    "category": "基础事实查询",
+    "expected_answer": "Level 1 是所有AI系统应具备的基础控制；Level 2 面向处理敏感数据或作出重要决策的生产和客户侧系统；Level 3 面向关键基础设施、安全关键AI和受监管行业等高保障环境。",
+    "source_documents": ["owasp_aisvs_1_0_OWASP_Artificial_Intelligence_Security_Verification_Standard.md"],
+    "expected_chunks": ["Essential baseline controls", "Standard controls for systems handling sensitive data", "Advanced controls for high-assurance environments"],
+    "keywords": ["Level 1", "Level 2", "Level 3", "敏感数据", "关键基础设施"]
+  },
+  {
+    "case_id": "authority-017",
+    "domain": "AI安全测试",
+    "question": "比较 OWASP AI Testing Guide 与 OWASP AISVS 的主要用途。",
+    "category": "多文档比较",
+    "expected_answer": "AI Testing Guide 提供跨应用、模型、基础设施和数据层的可信度测试方法与可重复测试思路；AISVS 提供按保障等级组织的安全验证要求，可用于设计、开发、评估和采购。",
+    "source_documents": [
+      "owasp_ai_testing_guide_v1_OWASP_AI_Testing_Guide_Version_1.md",
+      "owasp_aisvs_1_0_OWASP_Artificial_Intelligence_Security_Verification_Standard.md"
+    ],
+    "expected_chunks": ["standardized methodology for trustworthiness testing", "How to use AISVS"],
+    "keywords": ["可信度测试", "可重复", "验证要求", "保障等级"]
+  },
+  {
+    "case_id": "authority-018",
+    "domain": "AI安全测试",
+    "question": "为什么企业AI系统不能只做传统软件安全测试，还要结合 AI Testing Guide 和 AISVS？",
+    "category": "多跳推理",
+    "expected_answer": "AI模型具有学习、泛化和非确定性失效等特点，传统测试难以覆盖对抗样本、偏见、漂移和模型行为风险。AI Testing Guide 补充多层可信度测试方法，AISVS 再以分级控制要求指导设计、开发、审计和采购。",
+    "source_documents": [
+      "owasp_ai_testing_guide_v1_OWASP_AI_Testing_Guide_Version_1.md",
+      "owasp_aisvs_1_0_OWASP_Artificial_Intelligence_Security_Verification_Standard.md"
+    ],
+    "expected_chunks": ["fail in non-deterministic ways", "Verification Levels"],
+    "keywords": ["非确定性", "对抗", "可信度", "分级控制"]
+  },
+  {
+    "case_id": "authority-019",
+    "domain": "AI工程技术栈",
+    "question": "FastAPI 如何利用 Python 类型声明帮助构建接口？",
+    "category": "概念解释",
+    "expected_answer": "FastAPI 从 Python 类型声明获得编辑器补全和类型检查，并自动完成输入校验、数据转换、输出序列化以及 Swagger UI 和 ReDoc 交互式接口文档。",
+    "source_documents": ["fastapi_official_readme_FastAPI_Official_README.md"],
+    "expected_chunks": ["Just standard Python", "Automatic interactive API documentation"],
+    "keywords": ["类型声明", "校验", "数据转换", "Swagger UI", "ReDoc"]
+  },
+  {
+    "case_id": "authority-020",
+    "domain": "AI工程技术栈",
+    "question": "Qdrant 在 RAG 系统中主要负责什么？",
+    "category": "概念解释",
+    "expected_answer": "Qdrant 是向量相似度搜索引擎和向量数据库，负责存储、搜索和管理带载荷的向量点，并支持语义检索、过滤、稀疏或密集向量及混合检索。",
+    "source_documents": ["qdrant_official_readme_Qdrant_Official_README.md"],
+    "expected_chunks": ["vector similarity search engine and vector database", "store, search, and manage points"],
+    "keywords": ["向量数据库", "相似度搜索", "存储", "过滤", "混合检索"]
+  },
+  {
+    "case_id": "authority-021",
+    "domain": "AI工程技术栈",
+    "question": "PyTorch 官方资料概括的两项核心能力是什么？",
+    "category": "基础事实查询",
+    "expected_answer": "一是类似 NumPy 且支持强大 GPU 加速的张量计算，二是基于 tape-based autograd 自动微分系统构建深度神经网络。",
+    "source_documents": ["pytorch_official_readme_PyTorch_Official_README.md"],
+    "expected_chunks": ["Tensor computation", "tape-based autograd system"],
+    "keywords": ["张量计算", "GPU", "自动微分", "深度神经网络"]
+  },
+  {
+    "case_id": "authority-022",
+    "domain": "AI工程技术栈",
+    "question": "MLflow 可以怎样支持机器学习模型生命周期管理？",
+    "category": "概念解释",
+    "expected_answer": "MLflow 可用于实验跟踪、模型打包与部署、模型注册和生命周期协作管理；对生成式AI还提供跟踪、评估、提示词管理和AI网关等能力。",
+    "source_documents": ["mlflow_official_readme_MLflow_Official_README.md"],
+    "expected_chunks": ["manage the ML lifecycle", "Model Registry"],
+    "keywords": ["实验跟踪", "部署", "模型注册", "生命周期"]
+  },
+  {
+    "case_id": "authority-023",
+    "domain": "AI工程技术栈",
+    "question": "比较 Qdrant 与 MLflow 在企业AI系统中的职责。",
+    "category": "多文档比较",
+    "expected_answer": "Qdrant 位于在线数据与检索侧，管理向量、载荷、过滤和相似度或混合搜索；MLflow 位于研发与运维治理侧，管理实验、模型、评估、部署和生命周期。两者职责互补而非替代。",
+    "source_documents": [
+      "qdrant_official_readme_Qdrant_Official_README.md",
+      "mlflow_official_readme_MLflow_Official_README.md"
+    ],
+    "expected_chunks": ["vector similarity search engine", "manage the ML lifecycle"],
+    "keywords": ["向量检索", "实验", "模型生命周期", "互补"]
+  },
+  {
+    "case_id": "authority-024",
+    "domain": "AI工程技术栈",
+    "question": "在一个企业级AI应用中，FastAPI、Qdrant、PyTorch 和 MLflow 可以分别承担什么职责？",
+    "category": "多跳推理",
+    "expected_answer": "FastAPI 提供类型安全的 Web/API 服务入口；Qdrant 提供向量存储与检索；PyTorch 承担张量计算、模型训练或推理；MLflow 负责实验、评估、模型注册与生命周期管理。",
+    "source_documents": [
+      "fastapi_official_readme_FastAPI_Official_README.md",
+      "qdrant_official_readme_Qdrant_Official_README.md",
+      "pytorch_official_readme_PyTorch_Official_README.md",
+      "mlflow_official_readme_MLflow_Official_README.md"
+    ],
+    "expected_chunks": ["Automatic interactive API documentation", "vector database", "Tensor computation", "manage the ML lifecycle"],
+    "keywords": ["API", "向量检索", "模型计算", "生命周期"]
+  }
+]

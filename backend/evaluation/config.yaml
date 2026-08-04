@@ -1,0 +1,20 @@
+dataset: datasets/ai_rag_eval_v2.json
+output_dir: results
+generate_answers: true
+
+experiments:
+  baseline:
+    chunk_size: 600
+    chunk_overlap: 80
+    top_k: 3
+    embedding_model: BAAI/bge-m3
+    reranker_enable: false
+    reranker_top_n: 6
+
+  optimized:
+    chunk_size: 900
+    chunk_overlap: 120
+    top_k: 4
+    embedding_model: BAAI/bge-m3
+    reranker_enable: true
+    reranker_top_n: 4

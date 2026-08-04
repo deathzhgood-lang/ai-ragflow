@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class DocumentSummary(BaseModel):
+    id: str
+    name: str
+    file_type: str
+    size_bytes: int
+    status: str
+    page_count: int
+    chunk_count: int
+    embedding_profile: str
+    warnings: list[str] = []
+    created_at: str
+
+
+class ChunkView(BaseModel):
+    id: str
+    index: int
+    heading: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    char_count: int
+    content: str
+
+
+class SourceView(BaseModel):
+    chunk_id: str
+    document_id: str
+    document_name: str
+    chunk_index: int
+    heading: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    content: str
+    score: float
+    semantic_score: float
+    keyword_score: float
+    rerank_score: float | None = None
+
+
+class QueryPlanView(BaseModel):
+    route: Literal["exact", "factual", "comparison", "multi_hop", "broad"]
+    top_k: int
+    candidate_limit: int
+    use_query_rewrite: bool
+    reason: str
+
+
+class RouterDecisionView(BaseModel):
+    intent: Literal["knowledge_query", "document_summary", "casual_chat"]
+    confidence: float
+    reason: str
+    workflow: list[str]
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int | None = Field(default=None, ge=1, le=20)
+    document_ids: list[str] | None = None
+
+
+class SearchResponse(BaseModel):
+    query: str
+    plan: QueryPlanView
+    results: list[SourceView]
+    elapsed_ms: int
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=12000)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    history: list[ChatMessage] = []
+    top_k: int | None = Field(default=None, ge=2, le=20)
+    document_ids: list[str] | None = None
+    conversation_id: str | None = None
+
+
+class ChatResponse(BaseModel):
+    conversation_id: str
+    answer: str
+    sources: list[SourceView]
+    grounded: bool
+    mode: Literal["api", "extractive-demo"]
+    model: str
+    plan: QueryPlanView
+    router: RouterDecisionView
+    elapsed_ms: int
+
+
+class UserView(BaseModel):
+    id: str
+    display_name: str
+    role: Literal["viewer", "editor", "admin"]
+    created_at: str
+    updated_at: str
+
+
+class ConversationCreate(BaseModel):
+    title: str = Field(default="新对话", min_length=1, max_length=80)
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+
+class ConversationSummary(BaseModel):
+    id: str
+    title: str
+    message_count: int
+    created_at: str
+    updated_at: str
+
+
+class ConversationMessageView(BaseModel):
+    id: str
+    conversation_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    sources: list[SourceView] = []
+    grounded: bool | None = None
+    mode: str | None = None
+    router: RouterDecisionView | None = None
+    elapsed_ms: int | None = None
+    created_at: str
+
+
+class ConversationDetail(ConversationSummary):
+    messages: list[ConversationMessageView] = []
+
+
+class IndexJobView(BaseModel):
+    id: str
+    kind: str
+    status: Literal["queued", "running", "completed", "failed"]
+    document_id: str | None = None
+    filename: str | None = None
+    progress: int
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class EvaluationRunRequest(BaseModel):
+    limit: int | None = Field(default=None, ge=1, le=100)
+    category: str | None = None
+    generate_answers: bool = False
+
+
+class HealthResponse(BaseModel):
+    status: str
+    llm_configured: bool
+    llm_local: bool
+    embedding_mode: Literal["api", "bge-m3", "hash"]
+    llm_model: str
+    embedding_model: str
+    embedding_profile: str
+    reranker_enabled: bool
+    reranker_model: str | None = None
+    query_rewrite_enabled: bool
+    adaptive_top_k_enabled: bool
+    retrieval_mode: str
+    ocr_enabled: bool
+    ocr_engine_available: bool
+    table_extraction_enabled: bool
+    auth_enabled: bool

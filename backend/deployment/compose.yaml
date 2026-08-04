@@ -1,0 +1,154 @@
+name: ragagent
+
+services:
+  llm:
+    image: ${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    restart: unless-stopped
+    command:
+      - --model
+      - /models/llm/${LLAMA_MODEL_FILE:-Qwen_Qwen3.5-2B-Q4_K_M.gguf}
+      - --alias
+      - ${LLM_MODEL:-Qwen3.5-2B-Q4_K_M}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --ctx-size
+      - ${LLAMA_CTX_SIZE:-8192}
+      - --threads
+      - ${LLAMA_THREADS:-6}
+      - --threads-batch
+      - ${LLAMA_THREADS_BATCH:-8}
+      - --parallel
+      - ${LLAMA_PARALLEL:-1}
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --reasoning
+      - "off"
+      - --jinja
+      - --api-key
+      - ${LLM_API_KEY:-local-only}
+    volumes:
+      - type: bind
+        source: ${RAG_RUNTIME_ROOT:-D:/ragagent-runtime}/models
+        target: /models
+        read_only: true
+    ports:
+      - "127.0.0.1:${LLAMA_HOST_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks:
+      - rag-internal
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: backend/deployment/Dockerfile.backend
+    image: ragagent-backend:local
+    restart: unless-stopped
+    environment:
+      RAG_DATA_DIR: /data
+      RAG_LOG_DIR: /data/logs
+      MODEL_CACHE_DIR: /models
+      HF_HOME: /models
+      SENTENCE_TRANSFORMERS_HOME: /models
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
+      LLM_API_BASE: http://llm:8080/v1
+      LLM_API_KEY: ${LLM_API_KEY:-local-only}
+      LLM_MODEL: ${LLM_MODEL:-Qwen3.5-2B-Q4_K_M}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1800}
+      LLM_MAX_CONTINUATIONS: ${LLM_MAX_CONTINUATIONS:-1}
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-bge-m3}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-8}
+      USE_LOCAL_EMBEDDINGS: "true"
+      RERANKER_ENABLED: ${RERANKER_ENABLED:-true}
+      RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-v2-m3}
+      RERANKER_DEVICE: ${RERANKER_DEVICE:-cpu}
+      RERANKER_TOP_N: ${RERANKER_TOP_N:-4}
+      RERANKER_MAX_LENGTH: ${RERANKER_MAX_LENGTH:-256}
+      RERANKER_BATCH_SIZE: ${RERANKER_BATCH_SIZE:-4}
+      RETRIEVAL_CANDIDATE_LIMIT: ${RETRIEVAL_CANDIDATE_LIMIT:-30}
+      QUERY_REWRITE_ENABLED: ${QUERY_REWRITE_ENABLED:-true}
+      MULTI_QUERY_COUNT: ${MULTI_QUERY_COUNT:-3}
+      CHUNK_SIZE: ${CHUNK_SIZE:-900}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-120}
+      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-4}
+      SCORE_THRESHOLD: ${SCORE_THRESHOLD:-0.24}
+      OCR_ENABLED: ${OCR_ENABLED:-true}
+      OCR_LANGUAGE: ${OCR_LANGUAGE:-chi_sim+eng}
+      OCR_DPI: ${OCR_DPI:-200}
+      TABLE_EXTRACTION_ENABLED: ${TABLE_EXTRACTION_ENABLED:-true}
+      ADAPTIVE_TOP_K_ENABLED: ${ADAPTIVE_TOP_K_ENABLED:-true}
+      BACKGROUND_WORKERS: ${BACKGROUND_WORKERS:-1}
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      RAG_API_KEYS: ${RAG_API_KEYS}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+    volumes:
+      - type: bind
+        source: ${RAG_RUNTIME_ROOT:-D:/ragagent-runtime}/data
+        target: /data
+      - type: bind
+        source: ${RAG_RUNTIME_ROOT:-D:/ragagent-runtime}/models
+        target: /models
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    depends_on:
+      llm:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=5).read()"
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 20s
+    networks:
+      - rag-internal
+
+  frontend:
+    build:
+      context: ../..
+      dockerfile: backend/deployment/Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_BASE: ${PUBLIC_API_BASE:-http://localhost:8000}
+    image: ragagent-frontend:local
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "${FRONTEND_HOST_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 15s
+    networks:
+      - rag-internal
+
+networks:
+  rag-internal:
+    driver: bridge

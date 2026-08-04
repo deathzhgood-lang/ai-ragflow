@@ -1,0 +1,38 @@
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    TOKENIZERS_PARALLELISM=false
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/requirements.txt backend/requirements-ml.txt /tmp/requirements/
+
+# 先安装 CPU 版 PyTorch，避免后端镜像无意携带 CUDA 运行库。
+RUN python -m pip install --no-cache-dir \
+        --index-url https://download.pytorch.org/whl/cpu torch \
+    && python -m pip install --no-cache-dir \
+        -r /tmp/requirements/requirements.txt \
+        -r /tmp/requirements/requirements-ml.txt
+
+COPY backend /app/backend
+COPY sample_docs /app/sample_docs
+
+RUN useradd --create-home --uid 10001 rag \
+    && mkdir -p /data /models \
+    && chown -R rag:rag /app /data
+
+USER rag
+
+EXPOSE 8000
+
+CMD ["python", "-m", "uvicorn", "backend.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+

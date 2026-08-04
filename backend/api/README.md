@@ -1,0 +1,162 @@
+# FastAPI接口说明
+
+## 服务入口
+
+推荐使用新的API应用入口：
+
+```powershell
+D:\ragagent-runtime\.venv\Scripts\python.exe -m uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
+```
+
+为兼容已有脚本，`backend.app.main:app`仍然可用，并指向同一个FastAPI应用。
+
+启动后可以访问：
+
+- Swagger UI：`http://127.0.0.1:8000/docs`
+- ReDoc：`http://127.0.0.1:8000/redoc`
+- OpenAPI JSON：`http://127.0.0.1:8000/openapi.json`
+
+## 健康检查
+
+```http
+GET /api/health
+```
+
+用途：检查API、LLM、Embedding、Reranker、OCR、检索模式和鉴权状态。
+
+PowerShell示例：
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/health"
+```
+
+成功状态码：`200`
+
+## 上传文档
+
+```http
+POST /api/documents
+Content-Type: multipart/form-data
+```
+
+表单字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---:|---|
+| `file` | file | 是 | PDF、DOCX、Markdown或TXT，最大30MB |
+
+PowerShell示例：
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/api/documents" `
+  -F "file=@D:\docs\rag.md"
+```
+
+成功状态码：`201`
+
+响应包含文档ID、文件类型、页数、切块数、索引配置和解析警告。
+
+## 知识问答
+
+```http
+POST /api/chat
+Content-Type: application/json
+```
+
+请求示例：
+
+```json
+{
+  "question": "RAG和模型微调有什么区别？",
+  "history": [],
+  "top_k": null,
+  "document_ids": null,
+  "conversation_id": null
+}
+```
+
+PowerShell示例：
+
+```powershell
+$body = @{
+  question = "RAG和模型微调有什么区别？"
+  history = @()
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+  -Uri "http://127.0.0.1:8000/api/chat" `
+  -Method Post `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+成功状态码：`200`
+
+响应包含：
+
+- `answer`：最终回答
+- `conversation_id`：服务端持久化会话ID，后续提问携带它即可继续对话
+- `sources`：引用的文档切块和检索得分
+- `grounded`：是否检索到足够证据
+- `mode`：模型回答或离线摘录模式
+- `model`：生成模型
+- `plan`：查询路由、自适应top-k和候选数量
+- `elapsed_ms`：总响应时间
+
+首次提问不传 `conversation_id`，服务端会自动创建会话。后续请求只需携带返回的 ID，服务端会读取最近历史消息；旧客户端仍可继续传 `history`，首次创建时会自动导入最近六条。
+
+## 用户与会话
+
+```http
+GET /api/users/me
+GET /api/conversations
+POST /api/conversations
+GET /api/conversations/{conversation_id}
+PATCH /api/conversations/{conversation_id}
+DELETE /api/conversations/{conversation_id}
+```
+
+- 当前用户接口返回稳定的 `id`、显示名和角色。
+- 会话详情包含按时间排序的用户消息、模型回答、引用、路由决策和响应时间。
+- 所有会话操作都会校验当前用户，其他用户的会话统一返回 `404`。
+- 文档列表、切块、检索、后台任务和评测实验使用同一用户边界，不会跨用户召回。
+
+## 鉴权
+
+当前演示配置默认关闭鉴权。开启`AUTH_ENABLED=true`后，接口使用以下任一请求头：
+
+```http
+X-API-Key: your-key
+```
+
+或：
+
+```http
+Authorization: Bearer your-key
+```
+
+建议为每个用户配置独立且稳定的身份：
+
+```dotenv
+AUTH_ENABLED=true
+RAG_API_KEYS={"viewer-key":{"user_id":"member-01","name":"成员一","role":"viewer"},"editor-key":{"user_id":"member-02","name":"成员二","role":"editor"}}
+```
+
+## 通用响应
+
+每个请求都会在响应头返回：
+
+```http
+X-Request-ID
+```
+
+常见错误状态：
+
+| 状态码 | 含义 |
+|---:|---|
+| `400` | 文件或请求参数不合法 |
+| `401` | 缺少或使用了无效访问密钥 |
+| `403` | 当前角色权限不足 |
+| `404` | 文档或任务不存在 |
+| `502` | 模型服务调用失败 |
+| `500` | 未处理的服务端错误 |

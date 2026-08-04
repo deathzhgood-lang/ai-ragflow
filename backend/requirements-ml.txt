@@ -1,0 +1,4 @@
+sentence-transformers>=4,<6
+sentencepiece>=0.2,<1
+transformers>=4.48,<5
+huggingface-hub>=0.28,<1
