@@ -4,12 +4,12 @@ import test from "node:test";
 
 const root = new URL("../", import.meta.url);
 
-async function render() {
+async function render(pathname = "/") {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
   const { default: worker } = await import(workerUrl.href);
   return worker.fetch(
-    new Request("http://localhost/", { headers: { accept: "text/html" } }),
+    new Request(new URL(pathname, "http://localhost"), { headers: { accept: "text/html" } }),
     { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
     { waitUntil() {}, passThroughOnException() {} },
   );
@@ -20,11 +20,34 @@ test("server-renders the AI expert knowledge base", async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
-  assert.match(html, /<title>知流 AI · 人工智能专家知识库<\/title>/i);
+  assert.match(html, /<title>知流 AI｜人工智能专家知识库<\/title>/i);
+  assert.match(html, /<meta name="description" content="基于本地大模型、BGE-M3 混合检索/);
+  assert.match(html, /<link rel="canonical" href="https:\/\/ai\.mroningstarblush\.top\/?"/);
+  assert.match(html, /property="og:image" content="https:\/\/ai\.mroningstarblush\.top\/og\.png"/);
+  assert.match(html, /application\/ld\+json/);
+  assert.match(html, /WebApplication/);
   assert.match(html, /人工智能专家知识库/);
   assert.match(html, /探索人工智能的技术全景/);
   assert.match(html, /知识问答/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
+});
+
+test("publishes crawler rules and the canonical sitemap", async () => {
+  const [robotsResponse, sitemapResponse] = await Promise.all([
+    render("/robots.txt"),
+    render("/sitemap.xml"),
+  ]);
+
+  assert.equal(robotsResponse.status, 200);
+  const robots = await robotsResponse.text();
+  assert.match(robots, /User-Agent: \*/i);
+  assert.match(robots, /Disallow: \/api\//i);
+  assert.match(robots, /Sitemap: https:\/\/ai\.mroningstarblush\.top\/sitemap\.xml/i);
+
+  assert.equal(sitemapResponse.status, 200);
+  const sitemap = await sitemapResponse.text();
+  assert.match(sitemap, /<loc>https:\/\/ai\.mroningstarblush\.top<\/loc>/i);
+  assert.match(sitemap, /<changefreq>weekly<\/changefreq>/i);
 });
 
 test("starter preview is fully removed", async () => {
