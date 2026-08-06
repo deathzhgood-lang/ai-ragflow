@@ -24,6 +24,8 @@ def test_refactored_api_keeps_legacy_entrypoint_and_rag_routes(tmp_path, monkeyp
         paths = openapi.json()["paths"]
         assert "/api/health" in paths
         assert "/api/documents" in paths
+        assert "/api/knowledge-spaces" in paths
+        assert "/api/knowledge-spaces/{space_id}/permissions" in paths
         assert "/api/chat" in paths
         assert "/api/users/me" in paths
         assert "/api/conversations" in paths
@@ -32,6 +34,11 @@ def test_refactored_api_keeps_legacy_entrypoint_and_rag_routes(tmp_path, monkeyp
         current_user = client.get("/api/users/me")
         assert current_user.status_code == 200
         assert current_user.json()["id"] == "local-demo"
+        assert current_user.json()["tenant_id"] == "local-demo"
+
+        spaces = client.get("/api/knowledge-spaces")
+        assert spaces.status_code == 200
+        default_space_id = spaces.json()[0]["id"]
 
         upload = client.post(
             "/api/documents",
@@ -42,10 +49,23 @@ def test_refactored_api_keeps_legacy_entrypoint_and_rag_routes(tmp_path, monkeyp
                     "text/markdown",
                 )
             },
+            data={
+                "space_id": default_space_id,
+                "document_version": "v1.0",
+                "author": "测试组",
+                "source_updated_at": "2026-08-06",
+                "tags": "RAG,API",
+            },
         )
         assert upload.status_code == 201
+        assert upload.json()["space_id"] == default_space_id
+        assert upload.json()["document_version"] == "v1.0"
+        assert upload.json()["source_updated_at"] == "2026-08-06"
 
-        search = client.post("/api/search", json={"query": "RAG如何回答问题？"})
+        search = client.post(
+            "/api/search",
+            json={"query": "RAG如何回答问题？", "space_ids": [default_space_id]},
+        )
         assert search.status_code == 200
         assert search.json()["results"]
 
@@ -56,6 +76,9 @@ def test_refactored_api_keeps_legacy_entrypoint_and_rag_routes(tmp_path, monkeyp
         assert chat.status_code == 200
         assert chat.json()["grounded"]
         assert chat.json()["router"]["intent"] == "knowledge_query"
+        assert chat.json()["router"]["domain"] == "technical"
+        assert chat.json()["router"]["answer_template"] == "technical"
+        assert chat.json()["space_ids"] == [default_space_id]
         conversation_id = chat.json()["conversation_id"]
 
         detail = client.get(f"/api/conversations/{conversation_id}")

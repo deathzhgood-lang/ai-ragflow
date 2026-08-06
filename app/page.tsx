@@ -46,6 +46,9 @@ type RouterDecision = {
   confidence: number;
   reason: string;
   workflow: string[];
+  domain: "api" | "troubleshooting" | "technical" | "product" | "general";
+  answer_template: "technical" | "troubleshooting" | "process" | "summary" | "general";
+  recommended_space_types: string[];
 };
 
 type IndexJob = {
@@ -57,14 +60,47 @@ type IndexJob = {
 
 type DocumentItem = {
   id: string;
+  space_id?: string;
+  space_name?: string;
   name: string;
   file_type: string;
   size_bytes: number;
   status: string;
+  permission: "viewer" | "editor" | "admin";
   page_count: number;
   chunk_count: number;
   embedding_profile: string;
   warnings: string[];
+  document_version?: string;
+  author?: string;
+  source_updated_at?: string;
+  tags: string[];
+  lifecycle_status: "active" | "deprecated" | "archived";
+  created_at: string;
+};
+
+type KnowledgeSpace = {
+  id: string;
+  name: string;
+  slug: string;
+  type: string;
+  description: string;
+  visibility: string;
+  status: string;
+  document_count: number;
+  chunk_count: number;
+  last_document_at?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type SpacePermission = {
+  space_id: string;
+  tenant_id: string;
+  subject_type: "user" | "role";
+  subject_id: string;
+  permission: "viewer" | "editor" | "admin";
+  created_by: string;
   created_at: string;
 };
 
@@ -91,6 +127,12 @@ type Source = {
   semantic_score: number;
   keyword_score: number;
   rerank_score?: number | null;
+  space_id?: string;
+  space_name?: string;
+  document_version?: string;
+  author?: string;
+  source_updated_at?: string;
+  lifecycle_status?: string;
 };
 
 type ChatTurn = {
@@ -116,7 +158,7 @@ type ConversationDetail = ConversationSummary & {
   messages: ChatTurn[];
 };
 
-type Tab = "chat" | "library" | "search";
+type Tab = "overview" | "chat" | "library" | "search";
 
 const DEMO_QUESTIONS = [
   "RAG 与模型微调有什么本质区别，应该如何选择？",
@@ -131,6 +173,14 @@ function routerLabel(intent?: RouterDecision["intent"]) {
   if (intent === "document_summary") return "文档总结";
   if (intent === "casual_chat") return "普通聊天";
   return "知识查询";
+}
+
+function domainLabel(domain?: RouterDecision["domain"]) {
+  if (domain === "api") return "API 查询";
+  if (domain === "troubleshooting") return "故障排查";
+  if (domain === "technical") return "技术方案";
+  if (domain === "product") return "产品流程";
+  return "通用知识";
 }
 
 function persistedTurns(turns: ChatTurn[]) {
@@ -220,14 +270,30 @@ function AnswerText({ text, sources, onSource }: { text: string; sources: Source
 }
 
 export default function Home() {
-  const [tab, setTab] = useState<Tab>("chat");
+  const [tab, setTab] = useState<Tab>("overview");
   const [health, setHealth] = useState<Health | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [spaces, setSpaces] = useState<KnowledgeSpace[]>([]);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState("");
   const [historyReady, setHistoryReady] = useState(false);
   const [chatDocumentId, setChatDocumentId] = useState("");
+  const [chatSpaceId, setChatSpaceId] = useState("");
+  const [librarySpaceId, setLibrarySpaceId] = useState("");
+  const [searchSpaceId, setSearchSpaceId] = useState("");
+  const [uploadSpaceId, setUploadSpaceId] = useState("");
+  const [documentVersion, setDocumentVersion] = useState("v1.0");
+  const [documentAuthor, setDocumentAuthor] = useState("");
+  const [documentTags, setDocumentTags] = useState("");
+  const [sourceUpdatedAt, setSourceUpdatedAt] = useState("");
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceDescription, setNewSpaceDescription] = useState("");
+  const [creatingSpace, setCreatingSpace] = useState(false);
+  const [permissionSpace, setPermissionSpace] = useState<KnowledgeSpace | null>(null);
+  const [spacePermissions, setSpacePermissions] = useState<SpacePermission[]>([]);
+  const [permissionSubject, setPermissionSubject] = useState("");
+  const [permissionLevel, setPermissionLevel] = useState<SpacePermission["permission"]>("viewer");
   const [backendError, setBackendError] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [chatting, setChatting] = useState(false);
@@ -253,12 +319,15 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextHealth, nextDocuments] = await Promise.all([
+      const [nextHealth, nextDocuments, nextSpaces] = await Promise.all([
         api<Health>("/api/health"),
         api<DocumentItem[]>("/api/documents"),
+        api<KnowledgeSpace[]>("/api/knowledge-spaces"),
       ]);
       setHealth(nextHealth);
       setDocuments(nextDocuments);
+      setSpaces(nextSpaces);
+      setUploadSpaceId((current) => current || nextSpaces[0]?.id || "");
       setBackendError(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : "未知错误";
@@ -337,14 +406,29 @@ export default function Home() {
     if (
       chatDocumentId
       && documents.length
-      && !documents.some((document) => document.id === chatDocumentId)
+      && !documents.some(
+        (document) => document.id === chatDocumentId
+          && (!chatSpaceId || document.space_id === chatSpaceId),
+      )
     ) {
       setChatDocumentId("");
     }
-  }, [chatDocumentId, documents]);
+  }, [chatDocumentId, chatSpaceId, documents]);
   useEffect(() => { chatEnd.current?.scrollIntoView({ behavior: "smooth" }); }, [turns, chatting]);
 
   const totalChunks = useMemo(() => documents.reduce((sum, item) => sum + item.chunk_count, 0), [documents]);
+  const visibleDocuments = useMemo(
+    () => librarySpaceId
+      ? documents.filter((document) => document.space_id === librarySpaceId)
+      : documents,
+    [documents, librarySpaceId],
+  );
+  const chatDocuments = useMemo(
+    () => chatSpaceId
+      ? documents.filter((document) => document.space_id === chatSpaceId)
+      : documents,
+    [documents, chatSpaceId],
+  );
 
   const waitForJob = async (jobId: string) => {
     const deadline = Date.now() + 10 * 60 * 1000;
@@ -370,6 +454,11 @@ export default function Home() {
       for (const file of accepted) {
         const form = new FormData();
         form.append("file", file);
+        if (uploadSpaceId) form.append("space_id", uploadSpaceId);
+        if (documentVersion.trim()) form.append("document_version", documentVersion.trim());
+        if (documentAuthor.trim()) form.append("author", documentAuthor.trim());
+        if (documentTags.trim()) form.append("tags", documentTags.trim());
+        if (sourceUpdatedAt) form.append("source_updated_at", sourceUpdatedAt);
         const job = await api<IndexJob>("/api/documents/background", { method: "POST", body: form });
         jobIds.push(job.id);
       }
@@ -406,6 +495,89 @@ export default function Home() {
       notify(error instanceof Error ? error.message : "载入失败");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const createKnowledgeSpace = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!newSpaceName.trim() || creatingSpace) return;
+    setCreatingSpace(true);
+    try {
+      const created = await api<KnowledgeSpace>("/api/knowledge-spaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newSpaceName.trim(),
+          type: "engineering",
+          description: newSpaceDescription.trim(),
+          visibility: "restricted",
+        }),
+      });
+      setNewSpaceName("");
+      setNewSpaceDescription("");
+      setUploadSpaceId(created.id);
+      await refresh();
+      notify(`知识域“${created.name}”已创建`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "知识域创建失败");
+    } finally {
+      setCreatingSpace(false);
+    }
+  };
+
+  const openPermissions = async (space: KnowledgeSpace) => {
+    setPermissionSpace(space);
+    setSpacePermissions([]);
+    try {
+      setSpacePermissions(
+        await api<SpacePermission[]>(`/api/knowledge-spaces/${space.id}/permissions`),
+      );
+    } catch (error) {
+      setPermissionSpace(null);
+      notify(error instanceof Error ? error.message : "权限读取失败");
+    }
+  };
+
+  const grantSpacePermission = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!permissionSpace || !permissionSubject.trim()) return;
+    try {
+      await api<SpacePermission>(`/api/knowledge-spaces/${permissionSpace.id}/permissions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject_type: "user",
+          subject_id: permissionSubject.trim(),
+          permission: permissionLevel,
+        }),
+      });
+      setPermissionSubject("");
+      setSpacePermissions(
+        await api<SpacePermission[]>(`/api/knowledge-spaces/${permissionSpace.id}/permissions`),
+      );
+      notify("知识域权限已更新");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "权限更新失败");
+    }
+  };
+
+  const revokeSpacePermission = async (permission: SpacePermission) => {
+    if (!permissionSpace) return;
+    try {
+      const query = new URLSearchParams({
+        subject_type: permission.subject_type,
+        subject_id: permission.subject_id,
+      });
+      await api(`/api/knowledge-spaces/${permissionSpace.id}/permissions?${query}`, {
+        method: "DELETE",
+      });
+      setSpacePermissions((items) => items.filter((item) => !(
+        item.subject_type === permission.subject_type
+        && item.subject_id === permission.subject_id
+      )));
+      notify("权限已撤销");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "权限撤销失败");
     }
   };
 
@@ -462,6 +634,7 @@ export default function Home() {
           question: content,
           history,
           document_ids: chatDocumentId ? [chatDocumentId] : null,
+          space_ids: chatSpaceId ? [chatSpaceId] : null,
           conversation_id: activeConversationId || null,
         }),
       });
@@ -528,7 +701,10 @@ export default function Home() {
       const response = await api<{ results: Source[]; plan: QueryPlan }>("/api/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: searchQuery }),
+        body: JSON.stringify({
+          query: searchQuery,
+          space_ids: searchSpaceId ? [searchSpaceId] : null,
+        }),
       });
       setSearchResults(response.results);
       setSearchPlan(response.plan);
@@ -546,8 +722,8 @@ export default function Home() {
         <div className="brand">
           <AppLogo />
           <div>
-            <div className="brand-name">知流 AI <span>Intelligence Hub</span></div>
-            <div className="brand-subtitle">人工智能专家知识库</div>
+            <div className="brand-name">Enterprise Knowledge Copilot <span>AI RAG Platform</span></div>
+            <div className="brand-subtitle">企业研发知识智能助手</div>
           </div>
         </div>
         <div className="system-status">
@@ -561,18 +737,22 @@ export default function Home() {
 
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
         <nav aria-label="主导航">
+          <button className={tab === "overview" ? "active" : ""} onClick={() => { setTab("overview"); setSidebarOpen(false); }}>
+            <Icon>⌂</Icon><span>企业知识中心</span>
+          </button>
           <button className={tab === "chat" ? "active" : ""} onClick={() => { setTab("chat"); setSidebarOpen(false); }}>
-            <Icon>⌁</Icon><span>知识问答</span>
+            <Icon>⌁</Icon><span>智能问答</span>
           </button>
           <button className={tab === "library" ? "active" : ""} onClick={() => { setTab("library"); setSidebarOpen(false); }}>
-            <Icon>▤</Icon><span>文档与切块</span><b>{documents.length}</b>
+            <Icon>▤</Icon><span>知识域与文档</span><b>{documents.length}</b>
           </button>
           <button className={tab === "search" ? "active" : ""} onClick={() => { setTab("search"); setSidebarOpen(false); }}>
             <Icon>⌕</Icon><span>检索实验</span>
           </button>
         </nav>
         <div className="sidebar-summary">
-          <div className="eyebrow">AI 专家知识库</div>
+          <div className="eyebrow">ENTERPRISE KNOWLEDGE</div>
+          <div className="summary-row"><strong>{spaces.length}</strong><span>个知识域</span></div>
           <div className="summary-row"><strong>{documents.length}</strong><span>份文档</span></div>
           <div className="summary-row"><strong>{totalChunks}</strong><span>个语义切块</span></div>
           <div className="summary-rule" />
@@ -582,19 +762,67 @@ export default function Home() {
           <p>生成：{health?.llm_local ? "Qwen3.5 本地推理" : health?.llm_configured ? "大模型 API" : "证据摘录演示"}</p>
         </div>
         <div className="sidebar-footer">
-          <span>AI Expert RAG v3.0</span>
+          <span>Enterprise Copilot v3.1</span>
           <span className="kbd">知识截至 2026.07</span>
         </div>
       </aside>
 
       <section className="workspace">
+        {tab === "overview" && (
+          <div className="page-content knowledge-overview">
+            <div className="section-head enterprise-hero">
+              <div>
+                <div className="eyebrow">ENTERPRISE KNOWLEDGE COPILOT</div>
+                <h1>让研发知识可检索、可追溯、可复用</h1>
+                <p>统一管理技术文档、API 规范、故障记录与产品知识，并通过限定知识域的 RAG 链路提供可审计回答。</p>
+              </div>
+              <button className="primary-button" onClick={() => setTab("chat")}>进入智能问答 →</button>
+            </div>
+
+            <div className="enterprise-kpis">
+              <article><span>知识域</span><strong>{spaces.length}</strong><small>按团队与业务边界管理</small></article>
+              <article><span>企业文档</span><strong>{documents.length}</strong><small>版本与来源元数据完整</small></article>
+              <article><span>可检索切块</span><strong>{totalChunks}</strong><small>标题感知的结构化索引</small></article>
+              <article><span>服务状态</span><strong>{health ? "在线" : "检查中"}</strong><small>FastAPI 与本地模型链路</small></article>
+            </div>
+
+            <div className="overview-grid">
+              <section className="space-section">
+                <div className="overview-title"><div><div className="eyebrow">KNOWLEDGE SPACES</div><h2>企业知识域</h2></div><span>{spaces.length} 个空间</span></div>
+                <div className="space-grid">
+                  {spaces.map((space) => (
+                    <article key={space.id} className="space-card">
+                      <button className="space-card-main" onClick={() => { setLibrarySpaceId(space.id); setTab("library"); }}>
+                        <div className="space-card-top"><span className={`space-type ${space.type}`}>{space.type}</span><b>{space.visibility === "restricted" ? "内部" : "公开"} · {space.permission}</b></div>
+                        <h3>{space.name}</h3>
+                        <p>{space.description || "企业研发知识与可审计文档集合"}</p>
+                        <div className="space-counts"><strong>{space.document_count}</strong><span>份文档</span><strong>{space.chunk_count}</strong><span>个切块</span></div>
+                      </button>
+                      {space.permission === "admin" && <button className="space-permission-button" onClick={() => void openPermissions(space)}>管理权限</button>}
+                    </article>
+                  ))}
+                </div>
+              </section>
+
+              <form className="create-space-card" onSubmit={createKnowledgeSpace}>
+                <div className="eyebrow">NEW SPACE</div>
+                <h2>创建知识域</h2>
+                <p>将不同团队或业务资料隔离管理，问答时只检索授权且相关的知识集合。</p>
+                <label>知识域名称<input value={newSpaceName} onChange={(event) => setNewSpaceName(event.target.value)} placeholder="例如：backend-docs" maxLength={80} /></label>
+                <label>用途说明<textarea value={newSpaceDescription} onChange={(event) => setNewSpaceDescription(event.target.value)} placeholder="后端接口规范、部署手册与故障处理记录" rows={3} maxLength={500} /></label>
+                <button className="primary-button" type="submit" disabled={!newSpaceName.trim() || creatingSpace}>{creatingSpace ? "正在创建…" : "创建企业知识域"}</button>
+              </form>
+            </div>
+          </div>
+        )}
+
         {tab === "chat" && (
           <div className="chat-layout">
             <section className="chat-panel">
               <div className="section-head chat-head">
                 <div>
-                  <div className="eyebrow">AI EXPERT KNOWLEDGE</div>
-                  <h1>探索人工智能的技术全景</h1>
+                  <div className="eyebrow">ENTERPRISE KNOWLEDGE ASSISTANT</div>
+                  <h1>从企业知识中获得可验证答案</h1>
                 </div>
                 <div className="conversation-controls">
                   <select
@@ -673,6 +901,11 @@ export default function Home() {
                                   {routerLabel(turn.router.intent)}
                                 </span>
                               )}
+                              {turn.router?.intent === "knowledge_query" && (
+                                <span className={`domain-badge ${turn.router.domain}`} title={turn.router.reason}>
+                                  {domainLabel(turn.router.domain)}
+                                </span>
+                              )}
                               {turn.sources?.length ? <span>{turn.sources.length} 条引用</span> : null}
                               {turn.elapsed_ms ? <span>{(turn.elapsed_ms / 1000).toFixed(2)} s</span> : null}
                               {turn.mode === "extractive-demo" ? <span>未调用大模型</span> : null}
@@ -694,6 +927,16 @@ export default function Home() {
 
               <form className="composer" onSubmit={onAskSubmit}>
                 <div className="composer-scope">
+                  <label htmlFor="chat-space-scope">知识域</label>
+                  <select
+                    id="chat-space-scope"
+                    value={chatSpaceId}
+                    onChange={(event) => { setChatSpaceId(event.target.value); setChatDocumentId(""); }}
+                    disabled={chatting || !spaces.length}
+                  >
+                    <option value="">全部可访问知识域</option>
+                    {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
+                  </select>
                   <label htmlFor="chat-document-scope">问答范围</label>
                   <select
                     id="chat-document-scope"
@@ -702,7 +945,7 @@ export default function Home() {
                     disabled={chatting || !documents.length}
                   >
                     <option value="">全部知识库</option>
-                    {documents.map((document) => (
+                    {chatDocuments.map((document) => (
                       <option key={document.id} value={document.id}>{document.name}</option>
                     ))}
                   </select>
@@ -731,7 +974,7 @@ export default function Home() {
                 <button type="submit" disabled={!question.trim() || chatting || !health} aria-label="发送问题">↑</button>
                 <div className="composer-note">
                   <span>Router Agent</span><span>•</span>
-                  <span>{chatDocumentId ? "限定所选文档" : "自动选择工作流"}</span>
+                  <span>{chatDocumentId ? "限定所选文档" : chatSpaceId ? "限定企业知识域" : "自动选择工作流"}</span>
                 </div>
               </form>
             </section>
@@ -746,6 +989,12 @@ export default function Home() {
                   <div className="source-file">
                     <div className={`file-icon ${selectedSource.document_name.split(".").pop()?.toLowerCase() || "txt"}`}>{selectedSource.document_name.split(".").pop()?.toUpperCase()}</div>
                     <div><strong>{selectedSource.document_name}</strong><span>{locationLabel(selectedSource)}{selectedSource.heading ? ` · ${selectedSource.heading}` : ""}</span></div>
+                  </div>
+                  <div className="source-audit">
+                    {selectedSource.space_name && <span>知识域：{selectedSource.space_name}</span>}
+                    {selectedSource.document_version && <span>版本：{selectedSource.document_version}</span>}
+                    {selectedSource.author && <span>作者：{selectedSource.author}</span>}
+                    {selectedSource.source_updated_at && <span>源更新时间：{selectedSource.source_updated_at}</span>}
                   </div>
                   <blockquote>{selectedSource.content}</blockquote>
                   <div className="score-detail">
@@ -765,8 +1014,19 @@ export default function Home() {
         {tab === "library" && (
           <div className="page-content">
             <div className="section-head">
-              <div><div className="eyebrow">AI KNOWLEDGE BASE</div><h1>文档与切块</h1><p>构建可追溯的人工智能知识体系，每份资料都经过结构识别、语义切分和向量索引。</p></div>
+              <div><div className="eyebrow">ENTERPRISE KNOWLEDGE BASE</div><h1>知识域与文档</h1><p>按企业业务边界组织资料，并保留版本、作者、更新时间和标签，让回答来源可审计。</p></div>
               <button className="secondary-button" onClick={loadDemo} disabled={uploading}><Icon>✦</Icon>载入演示文档</button>
+            </div>
+            <div className="document-metadata-form">
+              <label>所属知识域
+                <select value={uploadSpaceId} onChange={(event) => setUploadSpaceId(event.target.value)}>
+                  {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
+                </select>
+              </label>
+              <label>文档版本<input value={documentVersion} onChange={(event) => setDocumentVersion(event.target.value)} placeholder="v1.0" /></label>
+              <label>作者 / 负责人<input value={documentAuthor} onChange={(event) => setDocumentAuthor(event.target.value)} placeholder="研发平台组" /></label>
+              <label>源更新时间<input type="date" value={sourceUpdatedAt} onChange={(event) => setSourceUpdatedAt(event.target.value)} /></label>
+              <label>标签<input value={documentTags} onChange={(event) => setDocumentTags(event.target.value)} placeholder="FastAPI, 部署, API" /></label>
             </div>
             <div
               className={`dropzone ${dragging ? "dragging" : ""}`}
@@ -782,22 +1042,35 @@ export default function Home() {
             </div>
 
             <div className="library-toolbar">
-              <h2>已索引文档 <span>{documents.length}</span></h2>
-              <div className="library-stats"><span>{totalChunks} 个切块</span><span>{formatBytes(documents.reduce((sum, item) => sum + item.size_bytes, 0))}</span></div>
+              <h2>已索引文档 <span>{visibleDocuments.length}</span></h2>
+              <div className="library-stats">
+                <select value={librarySpaceId} onChange={(event) => setLibrarySpaceId(event.target.value)} aria-label="筛选知识域">
+                  <option value="">全部知识域</option>
+                  {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
+                </select>
+                <span>{visibleDocuments.reduce((sum, item) => sum + item.chunk_count, 0)} 个切块</span>
+                <span>{formatBytes(visibleDocuments.reduce((sum, item) => sum + item.size_bytes, 0))}</span>
+              </div>
             </div>
-            {documents.length ? (
+            {visibleDocuments.length ? (
               <div className="document-list">
-                {documents.map((document) => (
+                {visibleDocuments.map((document) => (
                   <article key={document.id} className="document-card">
                     <button className="document-main" onClick={() => void inspectDocument(document)}>
                       <div className={`file-icon ${document.file_type}`}>{document.file_type.toUpperCase()}</div>
                       <div className="document-info">
                         <div className="document-title"><strong>{document.name}</strong><span className="ready-dot">已就绪</span></div>
                         <div className="document-meta">
+                          {document.space_name && <><span className="document-space">{document.space_name}</span><span>·</span></>}
+                          {document.document_version && <><span>{document.document_version}</span><span>·</span></>}
                           <span>{formatBytes(document.size_bytes)}</span><span>·</span>
                           {document.page_count > 0 && <><span>{document.page_count} 页</span><span>·</span></>}
                           <span>{document.chunk_count} 个切块</span><span>·</span><span>{formatDate(document.created_at)}</span>
                         </div>
+                        {(document.author || document.tags?.length) && <div className="document-tags">
+                          {document.author && <span>负责人：{document.author}</span>}
+                          {document.tags?.map((tag) => <span key={tag}>#{tag}</span>)}
+                        </div>}
                         {document.warnings.map((warning) => <div key={warning} className="warning-line">! {warning}</div>)}
                       </div>
                       <span className="inspect-label">检查切块 →</span>
@@ -819,6 +1092,10 @@ export default function Home() {
               <div className="method-badge">{health?.retrieval_mode || "Dense + BM25 + RRF"}</div>
             </div>
             <form className="search-box" onSubmit={(event) => void runSearch(event)}>
+              <select value={searchSpaceId} onChange={(event) => setSearchSpaceId(event.target.value)} aria-label="检索知识域">
+                <option value="">全部知识域</option>
+                {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
+              </select>
               <Icon>⌕</Icon><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="输入要检索的问题" aria-label="检索问题" />
               <button type="submit" className="primary-button" disabled={searching || !documents.length}>{searching ? "检索中…" : "运行检索"}</button>
             </form>
@@ -831,7 +1108,7 @@ export default function Home() {
                   <article key={result.chunk_id} className="result-card">
                     <div className="result-rank">{String(index + 1).padStart(2, "0")}</div>
                     <div className="result-body">
-                      <div className="result-source"><strong>{result.document_name}</strong><span>{locationLabel(result)}{result.heading ? ` · ${result.heading}` : ""}</span></div>
+                      <div className="result-source"><strong>{result.document_name}</strong><span>{result.space_name ? `${result.space_name} · ` : ""}{result.document_version ? `${result.document_version} · ` : ""}{locationLabel(result)}{result.heading ? ` · ${result.heading}` : ""}</span></div>
                       <p>{result.content}</p>
                       <div className="result-scores">
                         <span>综合 <b>{safeScore(result.score).toFixed(3)}</b></span>
@@ -850,6 +1127,32 @@ export default function Home() {
           </div>
         )}
       </section>
+
+      {permissionSpace && (
+        <div className="drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) setPermissionSpace(null); }}>
+          <aside className="permission-drawer" aria-label="知识域权限管理">
+            <div className="drawer-head">
+              <div><div className="eyebrow">SPACE RBAC</div><h2>{permissionSpace.name}</h2><p>按用户 ID 授予查看、上传或管理权限。</p></div>
+              <button onClick={() => setPermissionSpace(null)} aria-label="关闭">×</button>
+            </div>
+            <form className="permission-form" onSubmit={grantSpacePermission}>
+              <label>用户 ID<input value={permissionSubject} onChange={(event) => setPermissionSubject(event.target.value)} placeholder="member-02" /></label>
+              <label>权限级别<select value={permissionLevel} onChange={(event) => setPermissionLevel(event.target.value as SpacePermission["permission"])}><option value="viewer">viewer · 查看</option><option value="editor">editor · 上传更新</option><option value="admin">admin · 权限管理</option></select></label>
+              <button className="primary-button" type="submit" disabled={!permissionSubject.trim()}>授予权限</button>
+            </form>
+            <div className="permission-list">
+              <div className="overview-title"><h2>当前授权</h2><span>{spacePermissions.length} 条</span></div>
+              {spacePermissions.map((permission) => (
+                <article key={`${permission.subject_type}-${permission.subject_id}`}>
+                  <div><strong>{permission.subject_id}</strong><span>{permission.subject_type} · {permission.permission}</span></div>
+                  <button onClick={() => void revokeSpacePermission(permission)}>撤销</button>
+                </article>
+              ))}
+              {!spacePermissions.length && <p className="permission-empty">暂无显式授权。</p>}
+            </div>
+          </aside>
+        </div>
+      )}
 
       {selectedDocument && (
         <div className="drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) setSelectedDocument(null); }}>

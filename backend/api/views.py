@@ -24,4 +24,7 @@ def router_view(decision) -> RouterDecisionView:
         confidence=decision.confidence,
         reason=decision.reason,
         workflow=list(decision.workflow),
+        domain=decision.domain,
+        answer_template=decision.answer_template,
+        recommended_space_types=list(decision.recommended_space_types),
     )

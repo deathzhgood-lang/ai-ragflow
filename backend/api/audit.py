@@ -19,6 +19,7 @@ def write_audit(
         {
             "request_id": getattr(request.state, "request_id", None),
             "actor_id": principal.user_id,
+            "tenant_id": principal.tenant_id,
             "actor": principal.name,
             "role": principal.role,
             "action": action,

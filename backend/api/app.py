@@ -11,6 +11,7 @@ from backend.api.routers import (
     documents,
     evaluation,
     health,
+    knowledge_spaces,
     monitoring,
     operations,
     users,
@@ -27,13 +28,14 @@ async def lifespan(_app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="Knowledge Flow AI RAG API",
-        version="2.0.0",
+        title="Enterprise Knowledge Copilot API",
+        version="3.1.0",
         description=(
-            "AI-domain RAG with OCR, structured tables, adaptive retrieval, "
-            "background indexing and observability."
+            "Enterprise knowledge spaces with OCR, structured document parsing, "
+            "hybrid RAG retrieval, auditable citations and local LLM generation."
         ),
         openapi_tags=[
+            {"name": "Knowledge Spaces", "description": "企业知识域、文档边界与检索范围管理。"},
             {"name": "Health", "description": "服务和模型依赖状态。"},
             {"name": "Documents", "description": "文档上传、更新、删除及切块查看。"},
             {"name": "Chat", "description": "知识问答和检索实验接口。"},
@@ -69,6 +71,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(users.router)
     app.include_router(conversations.router)
+    app.include_router(knowledge_spaces.router)
     app.include_router(documents.router)
     app.include_router(chat.router)
     app.include_router(operations.router)

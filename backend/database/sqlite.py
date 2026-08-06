@@ -29,14 +29,40 @@ class Database:
                 """
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
                     display_name TEXT NOT NULL,
                     role TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS knowledge_spaces (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    slug TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    visibility TEXT NOT NULL DEFAULT 'restricted',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    owner_user_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(owner_id, slug)
+                );
+                CREATE TABLE IF NOT EXISTS knowledge_space_permissions (
+                    space_id TEXT NOT NULL REFERENCES knowledge_spaces(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    subject_type TEXT NOT NULL CHECK(subject_type IN ('user', 'role')),
+                    subject_id TEXT NOT NULL,
+                    permission TEXT NOT NULL CHECK(permission IN ('viewer', 'editor', 'admin')),
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(space_id, subject_type, subject_id)
+                );
                 CREATE TABLE IF NOT EXISTS documents (
                     id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL DEFAULT 'local-demo',
+                    space_id TEXT,
                     name TEXT NOT NULL,
                     file_type TEXT NOT NULL,
                     size_bytes INTEGER NOT NULL,
@@ -47,6 +73,11 @@ class Database:
                     chunk_count INTEGER NOT NULL DEFAULT 0,
                     embedding_profile TEXT NOT NULL,
                     warnings_json TEXT NOT NULL DEFAULT '[]',
+                    document_version TEXT,
+                    author TEXT,
+                    source_updated_at TEXT,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    lifecycle_status TEXT NOT NULL DEFAULT 'active',
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS documents_sha_idx ON documents(sha256, embedding_profile);
@@ -83,6 +114,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     request_id TEXT,
                     actor_id TEXT NOT NULL DEFAULT 'local-demo',
+                    tenant_id TEXT NOT NULL DEFAULT 'local-demo',
                     actor TEXT NOT NULL,
                     role TEXT NOT NULL,
                     action TEXT NOT NULL,
@@ -119,9 +151,34 @@ class Database:
             )
             self._ensure_column(
                 connection,
+                "users",
+                "tenant_id",
+                "TEXT",
+            )
+            connection.execute(
+                "UPDATE users SET tenant_id = id WHERE tenant_id IS NULL OR tenant_id = ''"
+            )
+            self._ensure_column(
+                connection,
                 "documents",
                 "owner_id",
                 "TEXT NOT NULL DEFAULT 'local-demo'",
+            )
+            self._ensure_column(connection, "documents", "space_id", "TEXT")
+            self._ensure_column(connection, "documents", "document_version", "TEXT")
+            self._ensure_column(connection, "documents", "author", "TEXT")
+            self._ensure_column(connection, "documents", "source_updated_at", "TEXT")
+            self._ensure_column(
+                connection,
+                "documents",
+                "tags_json",
+                "TEXT NOT NULL DEFAULT '[]'",
+            )
+            self._ensure_column(
+                connection,
+                "documents",
+                "lifecycle_status",
+                "TEXT NOT NULL DEFAULT 'active'",
             )
             self._ensure_column(
                 connection,
@@ -133,6 +190,12 @@ class Database:
                 connection,
                 "audit_logs",
                 "actor_id",
+                "TEXT NOT NULL DEFAULT 'local-demo'",
+            )
+            self._ensure_column(
+                connection,
+                "audit_logs",
+                "tenant_id",
                 "TEXT NOT NULL DEFAULT 'local-demo'",
             )
             connection.execute(
@@ -147,13 +210,45 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS index_jobs_owner_created_idx "
                 "ON index_jobs(owner_id, created_at DESC)"
             )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS knowledge_spaces_owner_status_idx "
+                "ON knowledge_spaces(owner_id, status, updated_at DESC)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS documents_owner_space_idx "
+                "ON documents(owner_id, space_id, created_at DESC)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS knowledge_space_permissions_subject_idx "
+                "ON knowledge_space_permissions(tenant_id, subject_type, subject_id, permission)"
+            )
             now = datetime.now(timezone.utc).isoformat()
             connection.execute(
-                """INSERT INTO users (id, display_name, role, created_at, updated_at)
-                VALUES ('local-demo', '本地演示用户', 'admin', ?, ?)
+                """INSERT INTO users (id, tenant_id, display_name, role, created_at, updated_at)
+                VALUES ('local-demo', 'local-demo', '本地演示用户', 'admin', ?, ?)
                 ON CONFLICT(id) DO NOTHING""",
                 (now, now),
             )
+            default_space = self._ensure_default_space_in_connection(
+                connection,
+                "local-demo",
+                now,
+            )
+            connection.execute(
+                "UPDATE documents SET space_id = ? WHERE owner_id = ? AND (space_id IS NULL OR space_id = '')",
+                (default_space["id"], "local-demo"),
+            )
+            self._ensure_space_permission_in_connection(
+                connection,
+                default_space["id"],
+                "local-demo",
+                "user",
+                "local-demo",
+                "admin",
+                "local-demo",
+                now,
+            )
+            connection.execute("PRAGMA optimize")
 
     @staticmethod
     def _ensure_column(
@@ -171,18 +266,202 @@ class Database:
                 f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
             )
 
-    def ensure_user(self, user_id: str, display_name: str, role: str) -> None:
+    def ensure_user(
+        self,
+        user_id: str,
+        display_name: str,
+        role: str,
+        tenant_id: str | None = None,
+    ) -> None:
         now = datetime.now(timezone.utc).isoformat()
+        tenant = tenant_id or user_id
         with self._lock, self._connect() as connection:
             connection.execute(
-                """INSERT INTO users (id, display_name, role, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO users (id, tenant_id, display_name, role, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    tenant_id=excluded.tenant_id,
                     display_name=excluded.display_name,
                     role=excluded.role,
                     updated_at=excluded.updated_at""",
-                (user_id, display_name, role, now, now),
+                (user_id, tenant, display_name, role, now, now),
             )
+            default_space = self._ensure_default_space_in_connection(
+                connection, tenant, now
+            )
+            connection.execute(
+                "UPDATE documents SET space_id = ? "
+                "WHERE owner_id = ? AND (space_id IS NULL OR space_id = '')",
+                (default_space["id"], tenant),
+            )
+            if default_space["owner_user_id"] == tenant:
+                connection.execute(
+                    "UPDATE knowledge_spaces SET owner_user_id = ? WHERE id = ?",
+                    (user_id, default_space["id"]),
+                )
+            self._ensure_space_permission_in_connection(
+                connection,
+                default_space["id"],
+                tenant,
+                "user",
+                user_id,
+                "admin" if role == "admin" else role,
+                user_id,
+                now,
+            )
+
+    @staticmethod
+    def _default_space_id(owner_id: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-space:{owner_id}:ai-expert"))
+
+    @classmethod
+    def _ensure_default_space_in_connection(
+        cls,
+        connection: sqlite3.Connection,
+        owner_id: str,
+        now: str,
+    ) -> dict[str, Any]:
+        space_id = cls._default_space_id(owner_id)
+        connection.execute(
+            """INSERT INTO knowledge_spaces
+            (id, owner_id, name, slug, type, description, visibility, status,
+             owner_user_id, created_at, updated_at)
+            VALUES (?, ?, ?, 'ai-expert', 'engineering', ?, 'restricted',
+                    'active', ?, ?, ?)
+            ON CONFLICT(owner_id, slug) DO NOTHING""",
+            (
+                space_id,
+                owner_id,
+                "AI Expert 现有知识",
+                "由现有知识库自动迁移的默认知识域",
+                owner_id,
+                now,
+                now,
+            ),
+        )
+        row = connection.execute(
+            "SELECT * FROM knowledge_spaces WHERE owner_id = ? AND slug = 'ai-expert'",
+            (owner_id,),
+        ).fetchone()
+        return dict(row)
+
+    def ensure_default_space(self, owner_id: str) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            space = self._ensure_default_space_in_connection(connection, owner_id, now)
+            connection.execute(
+                "UPDATE documents SET space_id = ? WHERE owner_id = ? AND (space_id IS NULL OR space_id = '')",
+                (space["id"], owner_id),
+            )
+        return space
+
+    @staticmethod
+    def _ensure_space_permission_in_connection(
+        connection: sqlite3.Connection,
+        space_id: str,
+        tenant_id: str,
+        subject_type: str,
+        subject_id: str,
+        permission: str,
+        created_by: str,
+        created_at: str,
+    ) -> None:
+        connection.execute(
+            """INSERT INTO knowledge_space_permissions
+            (space_id, tenant_id, subject_type, subject_id, permission, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(space_id, subject_type, subject_id) DO UPDATE SET
+                permission=excluded.permission,
+                created_by=excluded.created_by,
+                created_at=excluded.created_at""",
+            (
+                space_id,
+                tenant_id,
+                subject_type,
+                subject_id,
+                permission,
+                created_by,
+                created_at,
+            ),
+        )
+
+    def set_space_permission(
+        self,
+        space_id: str,
+        tenant_id: str,
+        subject_type: str,
+        subject_id: str,
+        permission: str,
+        created_by: str,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            self._ensure_space_permission_in_connection(
+                connection,
+                space_id,
+                tenant_id,
+                subject_type,
+                subject_id,
+                permission,
+                created_by,
+                now,
+            )
+            row = connection.execute(
+                """SELECT * FROM knowledge_space_permissions
+                WHERE space_id = ? AND subject_type = ? AND subject_id = ?""",
+                (space_id, subject_type, subject_id),
+            ).fetchone()
+        return dict(row)
+
+    def list_space_permissions(
+        self,
+        space_id: str,
+        tenant_id: str,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT * FROM knowledge_space_permissions
+                WHERE space_id = ? AND tenant_id = ?
+                ORDER BY subject_type, subject_id""",
+                (space_id, tenant_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_space_permission(
+        self,
+        space_id: str,
+        tenant_id: str,
+        subject_type: str,
+        subject_id: str,
+    ) -> bool:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """DELETE FROM knowledge_space_permissions
+                WHERE space_id = ? AND tenant_id = ?
+                  AND subject_type = ? AND subject_id = ?""",
+                (space_id, tenant_id, subject_type, subject_id),
+            )
+        return cursor.rowcount > 0
+
+    def get_space_permission(
+        self,
+        space_id: str,
+        tenant_id: str,
+        user_id: str,
+        role: str,
+    ) -> str | None:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT permission FROM knowledge_space_permissions
+                WHERE space_id = ? AND tenant_id = ? AND (
+                    (subject_type = 'user' AND subject_id = ?)
+                    OR (subject_type = 'role' AND subject_id = ?)
+                )""",
+                (space_id, tenant_id, user_id, role),
+            ).fetchall()
+        level = {"viewer": 1, "editor": 2, "admin": 3}
+        permissions = [row["permission"] for row in rows]
+        return max(permissions, key=lambda item: level[item]) if permissions else None
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
@@ -191,6 +470,112 @@ class Database:
                 (user_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    @staticmethod
+    def _space(row: sqlite3.Row) -> dict[str, Any]:
+        return dict(row)
+
+    def list_knowledge_spaces(
+        self,
+        owner_id: str,
+        include_archived: bool = False,
+    ) -> list[dict[str, Any]]:
+        status_clause = "" if include_archived else "AND ks.status = 'active'"
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""SELECT ks.*,
+                    COUNT(DISTINCT d.id) AS document_count,
+                    COALESCE(SUM(d.chunk_count), 0) AS chunk_count,
+                    MAX(d.created_at) AS last_document_at
+                FROM knowledge_spaces ks
+                LEFT JOIN documents d ON d.space_id = ks.id AND d.owner_id = ks.owner_id
+                WHERE ks.owner_id = ? {status_clause}
+                GROUP BY ks.id
+                ORDER BY ks.updated_at DESC, ks.name""",
+                (owner_id,),
+            ).fetchall()
+        return [self._space(row) for row in rows]
+
+    def get_knowledge_space(
+        self,
+        space_id: str,
+        owner_id: str,
+    ) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT ks.*,
+                    COUNT(DISTINCT d.id) AS document_count,
+                    COALESCE(SUM(d.chunk_count), 0) AS chunk_count,
+                    MAX(d.created_at) AS last_document_at
+                FROM knowledge_spaces ks
+                LEFT JOIN documents d ON d.space_id = ks.id AND d.owner_id = ks.owner_id
+                WHERE ks.id = ? AND ks.owner_id = ?
+                GROUP BY ks.id""",
+                (space_id, owner_id),
+            ).fetchone()
+        return self._space(row) if row else None
+
+    def create_knowledge_space(self, space: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT INTO knowledge_spaces
+                (id, owner_id, name, slug, type, description, visibility, status,
+                 owner_user_id, created_at, updated_at)
+                VALUES (:id, :owner_id, :name, :slug, :type, :description,
+                        :visibility, :status, :owner_user_id, :created_at, :updated_at)""",
+                space,
+            )
+        return self.get_knowledge_space(space["id"], space["owner_id"]) or space
+
+    def update_knowledge_space(
+        self,
+        space_id: str,
+        owner_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        allowed = {"name", "slug", "type", "description", "visibility", "status"}
+        values = {key: value for key, value in updates.items() if key in allowed}
+        if values:
+            values["updated_at"] = datetime.now(timezone.utc).isoformat()
+            assignments = ", ".join(f"{key} = ?" for key in values)
+            with self._lock, self._connect() as connection:
+                connection.execute(
+                    f"UPDATE knowledge_spaces SET {assignments} WHERE id = ? AND owner_id = ?",
+                    [*values.values(), space_id, owner_id],
+                )
+        return self.get_knowledge_space(space_id, owner_id)
+
+    def archive_knowledge_space(self, space_id: str, owner_id: str) -> bool:
+        with self._lock, self._connect() as connection:
+            has_documents = connection.execute(
+                "SELECT 1 FROM documents WHERE space_id = ? AND owner_id = ? LIMIT 1",
+                (space_id, owner_id),
+            ).fetchone()
+            if has_documents:
+                raise ValueError("知识域中仍有文档，不能归档。")
+            cursor = connection.execute(
+                """UPDATE knowledge_spaces SET status = 'archived', updated_at = ?
+                WHERE id = ? AND owner_id = ? AND status = 'active'""",
+                (datetime.now(timezone.utc).isoformat(), space_id, owner_id),
+            )
+        return cursor.rowcount > 0
+
+    def document_ids_for_spaces(
+        self,
+        owner_id: str,
+        space_ids: list[str],
+    ) -> list[str]:
+        if not space_ids:
+            return []
+        placeholders = ",".join("?" for _ in space_ids)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""SELECT id FROM documents
+                WHERE owner_id = ? AND lifecycle_status = 'active'
+                  AND space_id IN ({placeholders})""",
+                [owner_id, *space_ids],
+            ).fetchall()
+        return [row["id"] for row in rows]
 
     def create_conversation(
         self,
@@ -356,12 +741,14 @@ class Database:
     def _document(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["warnings"] = json.loads(item.pop("warnings_json") or "[]")
+        item["tags"] = json.loads(item.pop("tags_json") or "[]")
         return item
 
     def list_documents(
         self,
         embedding_profile: str | None = None,
         owner_id: str | None = None,
+        space_id: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -369,12 +756,18 @@ class Database:
             clauses.append("embedding_profile = ?")
             params.append(embedding_profile)
         if owner_id:
-            clauses.append("owner_id = ?")
+            clauses.append("d.owner_id = ?")
             params.append(owner_id)
-        query = "SELECT * FROM documents"
+        if space_id:
+            clauses.append("d.space_id = ?")
+            params.append(space_id)
+        query = (
+            "SELECT d.*, ks.name AS space_name FROM documents d "
+            "LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id"
+        )
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY created_at DESC"
+        query += " ORDER BY d.created_at DESC"
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
         return [self._document(row) for row in rows]
@@ -384,10 +777,13 @@ class Database:
         document_id: str,
         owner_id: str | None = None,
     ) -> dict[str, Any] | None:
-        query = "SELECT * FROM documents WHERE id = ?"
+        query = (
+            "SELECT d.*, ks.name AS space_name FROM documents d "
+            "LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id WHERE d.id = ?"
+        )
         params: list[Any] = [document_id]
         if owner_id:
-            query += " AND owner_id = ?"
+            query += " AND d.owner_id = ?"
             params.append(owner_id)
         with self._connect() as connection:
             row = connection.execute(query, params).fetchone()
@@ -398,13 +794,20 @@ class Database:
         sha256: str,
         embedding_profile: str,
         owner_id: str = "local-demo",
+        space_id: str | None = None,
     ) -> dict[str, Any] | None:
+        clauses = ["d.sha256 = ?", "d.embedding_profile = ?", "d.owner_id = ?"]
+        params: list[Any] = [sha256, embedding_profile, owner_id]
+        if space_id:
+            clauses.append("d.space_id = ?")
+            params.append(space_id)
         with self._connect() as connection:
             row = connection.execute(
-                """SELECT * FROM documents
-                WHERE sha256 = ? AND embedding_profile = ? AND owner_id = ?
-                ORDER BY created_at DESC LIMIT 1""",
-                (sha256, embedding_profile, owner_id),
+                "SELECT d.*, ks.name AS space_name FROM documents d "
+                "LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id WHERE "
+                + " AND ".join(clauses)
+                + " ORDER BY d.created_at DESC LIMIT 1",
+                params,
             ).fetchone()
         return self._document(row) if row else None
 
@@ -412,10 +815,13 @@ class Database:
         with self._lock, self._connect() as connection:
             connection.execute(
                 """INSERT INTO documents
-                (id, owner_id, name, file_type, size_bytes, sha256, file_path, status, page_count, chunk_count,
-                 embedding_profile, warnings_json, created_at)
-                VALUES (:id, :owner_id, :name, :file_type, :size_bytes, :sha256, :file_path, :status, :page_count,
-                        :chunk_count, :embedding_profile, :warnings_json, :created_at)""",
+                (id, owner_id, space_id, name, file_type, size_bytes, sha256, file_path, status,
+                 page_count, chunk_count, embedding_profile, warnings_json, document_version,
+                 author, source_updated_at, tags_json, lifecycle_status, created_at)
+                VALUES (:id, :owner_id, :space_id, :name, :file_type, :size_bytes, :sha256, :file_path,
+                        :status, :page_count, :chunk_count, :embedding_profile, :warnings_json,
+                        :document_version, :author, :source_updated_at, :tags_json,
+                        :lifecycle_status, :created_at)""",
                 document,
             )
             connection.executemany(
@@ -432,9 +838,12 @@ class Database:
             connection.execute("DELETE FROM chunks WHERE document_id = ?", (document["id"],))
             connection.execute(
                 """UPDATE documents SET
-                owner_id=:owner_id, name=:name, file_type=:file_type, size_bytes=:size_bytes, sha256=:sha256,
+                owner_id=:owner_id, space_id=:space_id, name=:name, file_type=:file_type,
+                size_bytes=:size_bytes, sha256=:sha256,
                 file_path=:file_path, status=:status, page_count=:page_count, chunk_count=:chunk_count,
-                embedding_profile=:embedding_profile, warnings_json=:warnings_json, created_at=:created_at
+                embedding_profile=:embedding_profile, warnings_json=:warnings_json,
+                document_version=:document_version, author=:author, source_updated_at=:source_updated_at,
+                tags_json=:tags_json, lifecycle_status=:lifecycle_status, created_at=:created_at
                 WHERE id=:id""",
                 document,
             )
@@ -445,6 +854,30 @@ class Database:
                         :content, :embedding_profile)""",
                 chunks,
             )
+
+    def update_document_metadata(
+        self,
+        document_id: str,
+        owner_id: str,
+        metadata: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "space_id",
+            "document_version",
+            "author",
+            "source_updated_at",
+            "tags_json",
+            "lifecycle_status",
+        }
+        values = {key: value for key, value in metadata.items() if key in allowed}
+        if values:
+            assignments = ", ".join(f"{key} = ?" for key in values)
+            with self._lock, self._connect() as connection:
+                connection.execute(
+                    f"UPDATE documents SET {assignments} WHERE id = ? AND owner_id = ?",
+                    [*values.values(), document_id, owner_id],
+                )
+        return self.get_document(document_id, owner_id)
 
     def delete_document(
         self,
@@ -478,8 +911,10 @@ class Database:
 
     def chunks_for_profile(self, profile: str, document_ids: list[str] | None = None) -> list[dict[str, Any]]:
         query = """
-            SELECT c.*, d.name AS document_name
+            SELECT c.*, d.name AS document_name, d.space_id, ks.name AS space_name,
+                   d.document_version, d.author, d.source_updated_at, d.lifecycle_status
             FROM chunks c JOIN documents d ON d.id = c.document_id
+            LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id
             WHERE c.embedding_profile = ?
         """
         params: list[Any] = [profile]
@@ -497,8 +932,10 @@ class Database:
         placeholders = ",".join("?" for _ in chunk_ids)
         with self._connect() as connection:
             rows = connection.execute(
-                f"""SELECT c.*, d.name AS document_name
+                f"""SELECT c.*, d.name AS document_name, d.space_id, ks.name AS space_name,
+                    d.document_version, d.author, d.source_updated_at, d.lifecycle_status
                 FROM chunks c JOIN documents d ON d.id = c.document_id
+                LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id
                 WHERE c.id IN ({placeholders})""",
                 chunk_ids,
             ).fetchall()
@@ -574,24 +1011,25 @@ class Database:
         return cursor.rowcount
 
     def add_audit_log(self, entry: dict[str, Any]) -> None:
+        entry = {"tenant_id": entry.get("actor_id", "local-demo"), **entry}
         with self._lock, self._connect() as connection:
             connection.execute(
                 """INSERT INTO audit_logs
-                (request_id, actor_id, actor, role, action, resource, outcome, detail_json, created_at)
-                VALUES (:request_id, :actor_id, :actor, :role, :action, :resource, :outcome, :detail_json, :created_at)""",
+                (request_id, actor_id, tenant_id, actor, role, action, resource, outcome, detail_json, created_at)
+                VALUES (:request_id, :actor_id, :tenant_id, :actor, :role, :action, :resource, :outcome, :detail_json, :created_at)""",
                 entry,
             )
 
     def list_audit_logs(
         self,
         limit: int = 100,
-        actor_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
         query = "SELECT * FROM audit_logs"
         params: list[Any] = []
-        if actor_id:
-            query += " WHERE actor_id = ?"
-            params.append(actor_id)
+        if tenant_id:
+            query += " WHERE tenant_id = ?"
+            params.append(tenant_id)
         query += " ORDER BY id DESC LIMIT ?"
         params.append(max(1, min(500, limit)))
         with self._connect() as connection:

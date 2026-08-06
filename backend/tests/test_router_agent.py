@@ -19,6 +19,10 @@ def test_router_intent_rules_are_explicit_and_conservative():
         classify_intent("概括核心内容", ["document-id"]).intent
         == "document_summary"
     )
+    assert classify_intent("登录接口返回 401 怎么排查？").domain == "troubleshooting"
+    assert classify_intent("FastAPI 接口如何配置鉴权？").domain == "api"
+    assert classify_intent("退款审批流程是什么？").domain == "product"
+    assert classify_intent("RAG 系统如何部署？").answer_template == "technical"
 
 
 def test_router_agent_executes_three_fixed_workflows(tmp_path, monkeypatch):
@@ -72,3 +76,28 @@ def test_router_agent_executes_three_fixed_workflows(tmp_path, monkeypatch):
         assert unresolved.grounded
     finally:
         service.close()
+
+
+def test_domain_router_selects_troubleshooting_answer_template(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MODEL_CACHE_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("EMBEDDING_BACKEND", "hash")
+    monkeypatch.setenv("RERANKER_ENABLED", "false")
+    monkeypatch.setenv("QUERY_REWRITE_ENABLED", "false")
+    service = RAGService(get_settings())
+    service.ingest(
+        "redis-runbook.md",
+        "# Redis 超时\nRedis 连接超时时先检查地址、端口和网络访问控制。".encode(),
+    )
+    captured = {}
+
+    def fake_answer(_settings, _question, _history, _hits, **kwargs):
+        captured["system_prompt"] = kwargs.get("system_prompt")
+        return "按证据执行排查。[1]", "api"
+
+    monkeypatch.setattr("backend.rag.pipeline.answer_question", fake_answer)
+    result = RouterAgent(service).execute("Redis 连接超时如何排查？", [])
+
+    assert result.router.domain == "troubleshooting"
+    assert result.router.answer_template == "troubleshooting"
+    assert "故障排查助手" in captured["system_prompt"]

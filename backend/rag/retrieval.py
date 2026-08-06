@@ -25,6 +25,12 @@ class SearchHit:
     semantic_score: float
     keyword_score: float
     rerank_score: float | None = None
+    space_id: str | None = None
+    space_name: str | None = None
+    document_version: str | None = None
+    author: str | None = None
+    source_updated_at: str | None = None
+    lifecycle_status: str | None = None
 
 
 def _bm25_ranking(query: str, chunks: list[dict], limit: int) -> list[tuple[str, float]]:
@@ -208,6 +214,12 @@ class Retriever:
                     semantic_score=round(semantic_scores.get(chunk_id, 0.0), 4),
                     keyword_score=round(keyword_scores.get(chunk_id, 0.0), 4),
                     rerank_score=round(rerank_score, 4) if rerank_score is not None else None,
+                    space_id=row.get("space_id"),
+                    space_name=row.get("space_name"),
+                    document_version=row.get("document_version"),
+                    author=row.get("author"),
+                    source_updated_at=row.get("source_updated_at"),
+                    lifecycle_status=row.get("lifecycle_status"),
                 )
             )
         hits.sort(key=lambda hit: hit.score, reverse=True)

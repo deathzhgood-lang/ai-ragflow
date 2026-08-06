@@ -2,18 +2,18 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 const siteUrl = "https://ai.mroningstarblush.top";
-const title = "知流 AI｜人工智能专家知识库";
+const title = "Enterprise Knowledge Copilot｜企业研发知识智能助手";
 const description =
-  "基于本地大模型、BGE-M3 混合检索、Reranker 与可验证引用的人工智能领域智能问答系统。";
+  "面向企业研发团队的知识服务平台，提供多知识域管理、混合检索、可验证引用与本地大模型问答。";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
     default: title,
-    template: "%s｜知流 AI",
+    template: "%s｜Enterprise Knowledge Copilot",
   },
   description,
-  applicationName: "知流 AI",
+  applicationName: "Enterprise Knowledge Copilot",
   keywords: [
     "人工智能知识库",
     "RAG",
@@ -24,9 +24,9 @@ export const metadata: Metadata = {
     "AI 智能问答",
     "人工智能学习",
   ],
-  authors: [{ name: "知流 AI" }],
-  creator: "知流 AI",
-  publisher: "知流 AI",
+  authors: [{ name: "Enterprise Knowledge Copilot" }],
+  creator: "Enterprise Knowledge Copilot",
+  publisher: "Enterprise Knowledge Copilot",
   category: "technology",
   alternates: { canonical: "/" },
   robots: {
@@ -44,7 +44,7 @@ export const metadata: Metadata = {
     type: "website",
     locale: "zh_CN",
     url: siteUrl,
-    siteName: "知流 AI",
+    siteName: "Enterprise Knowledge Copilot",
     title,
     description,
     images: [
@@ -52,7 +52,7 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 1729,
         height: 910,
-        alt: "知流 AI 人工智能专家知识库",
+        alt: "Enterprise Knowledge Copilot 企业研发知识智能助手",
       },
     ],
   },
@@ -68,16 +68,17 @@ export const metadata: Metadata = {
 const structuredData = {
   "@context": "https://schema.org",
   "@type": "WebApplication",
-  name: "知流 AI",
-  alternateName: "知流人工智能专家知识库",
+  name: "Enterprise Knowledge Copilot",
+  alternateName: "企业研发知识智能助手",
   url: siteUrl,
   description,
-  applicationCategory: "EducationalApplication",
+  applicationCategory: "BusinessApplication",
   operatingSystem: "Web",
   inLanguage: "zh-CN",
   isAccessibleForFree: true,
   featureList: [
-    "人工智能知识问答",
+    "企业多知识域管理",
+    "企业研发知识问答",
     "RAG 混合检索",
     "文档解析与语义切分",
     "可验证引用",

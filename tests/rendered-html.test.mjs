@@ -15,20 +15,20 @@ async function render(pathname = "/") {
   );
 }
 
-test("server-renders the AI expert knowledge base", async () => {
+test("server-renders the enterprise knowledge copilot", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
-  assert.match(html, /<title>知流 AI｜人工智能专家知识库<\/title>/i);
-  assert.match(html, /<meta name="description" content="基于本地大模型、BGE-M3 混合检索/);
+  assert.match(html, /<title>Enterprise Knowledge Copilot｜企业研发知识智能助手<\/title>/i);
+  assert.match(html, /<meta name="description" content="面向企业研发团队的知识服务平台/);
   assert.match(html, /<link rel="canonical" href="https:\/\/ai\.mroningstarblush\.top\/?"/);
   assert.match(html, /property="og:image" content="https:\/\/ai\.mroningstarblush\.top\/og\.png"/);
   assert.match(html, /application\/ld\+json/);
   assert.match(html, /WebApplication/);
-  assert.match(html, /人工智能专家知识库/);
-  assert.match(html, /探索人工智能的技术全景/);
-  assert.match(html, /知识问答/);
+  assert.match(html, /企业研发知识智能助手/);
+  assert.match(html, /让研发知识可检索、可追溯、可复用/);
+  assert.match(html, /企业知识中心/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
 });
 
@@ -56,11 +56,11 @@ test("starter preview is fully removed", async () => {
     readFile(new URL("app/layout.tsx", root), "utf8"),
     readFile(new URL("package.json", root), "utf8"),
   ]);
-  assert.match(page, /Intelligence Hub/);
+  assert.match(page, /Enterprise Knowledge Copilot/);
   assert.match(page, /RAG 与模型微调有什么本质区别/);
   assert.match(page, /\/api\/documents/);
   assert.match(page, /\/api\/chat/);
-  assert.match(layout, /知流/);
+  assert.match(layout, /Enterprise Knowledge Copilot/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
   await assert.rejects(access(new URL("app/_sites-preview/SkeletonPreview.tsx", root)));
 });

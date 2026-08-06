@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from backend.core.schemas import ChatMessage
-from backend.rag.generation import SUMMARY_SYSTEM_PROMPT, answer_question
+from backend.rag.generation import (
+    PROCESS_SYSTEM_PROMPT,
+    SUMMARY_SYSTEM_PROMPT,
+    TECHNICAL_SYSTEM_PROMPT,
+    TROUBLESHOOTING_SYSTEM_PROMPT,
+    answer_question,
+)
 from backend.rag.retrieval import SearchHit
 
 from .general_chat import answer_general_chat
@@ -40,8 +46,9 @@ class RouterAgent:
         top_k: int | None = None,
         document_ids: list[str] | None = None,
         owner_id: str = "local-demo",
+        decision: RouterDecision | None = None,
     ) -> WorkflowResult:
-        decision = classify_intent(question, document_ids)
+        decision = decision or classify_intent(question, document_ids)
         if decision.intent == "casual_chat":
             answer, mode = answer_general_chat(
                 self.service.settings,
@@ -72,8 +79,24 @@ class RouterAgent:
             top_k,
             document_ids,
             owner_id,
+            self._system_prompt(decision.answer_template),
         )
         return WorkflowResult(answer, hits, grounded, mode, plan, decision)
+
+    @staticmethod
+    def route(
+        question: str,
+        document_ids: list[str] | None = None,
+    ) -> RouterDecision:
+        return classify_intent(question, document_ids)
+
+    @staticmethod
+    def _system_prompt(answer_template: str) -> str | None:
+        return {
+            "technical": TECHNICAL_SYSTEM_PROMPT,
+            "troubleshooting": TROUBLESHOOTING_SYSTEM_PROMPT,
+            "process": PROCESS_SYSTEM_PROMPT,
+        }.get(answer_template)
 
     def _summarize_document(
         self,

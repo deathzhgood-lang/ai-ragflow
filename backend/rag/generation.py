@@ -28,6 +28,18 @@ SUMMARY_SYSTEM_PROMPT = """你是文档摘要助手。只能依据提供的证�
 用中文输出一段直接结论和 3 个关键要点，总计不超过 220 个汉字；每段或每个要点末尾必须使用 [n] 引用。
 引用编号不得超过证据数量。证据不足时明确说明。不要输出参考资料列表，必须完整收尾。"""
 
+TECHNICAL_SYSTEM_PROMPT = """你是企业研发知识助手，只能依据给定证据回答。
+按“结论—前置条件—实施步骤—配置或代码—验证方法—风险与回滚”组织；没有证据支持的章节应明确省略或说明不足。
+命令、参数、接口字段和版本必须忠于证据。每个正文段落或列表项末尾必须引用 [n]，不得输出证据范围之外的事实。"""
+
+TROUBLESHOOTING_SYSTEM_PROMPT = """你是企业故障排查助手，只能依据给定证据回答。
+按“现象判断—可能原因—排查顺序—解决方案—验证与回滚”组织；区分已由证据确认的原因与仍需验证的假设。
+不得把未经验证的推测写成结论。每个正文段落或列表项末尾必须引用 [n]，证据不足时明确说明。"""
+
+PROCESS_SYSTEM_PROMPT = """你是企业流程知识助手，只能依据给定证据回答。
+按“适用条件—流程步骤—负责人或参与角色—注意事项—完成标准”组织；文档未给出负责人或时限时必须明确写出“知识库未说明”。
+每个正文段落或列表项末尾必须引用 [n]，不得根据常识补全企业规则。"""
+
 
 def _message_content(response: httpx.Response) -> str:
     content, _finish_reason = _message_result(response)
@@ -89,7 +101,17 @@ def _context(hits: list[SearchHit]) -> str:
     for index, hit in enumerate(hits, start=1):
         location = f"第 {hit.page_start} 页" if hit.page_start else f"切块 {hit.chunk_index + 1}"
         heading = f"；章节：{hit.heading}" if hit.heading else ""
-        blocks.append(f"[证据 {index}] 文件：{hit.document_name}；位置：{location}{heading}\n{hit.content}")
+        audit = []
+        if hit.space_name:
+            audit.append(f"知识域：{hit.space_name}")
+        if hit.document_version:
+            audit.append(f"版本：{hit.document_version}")
+        if hit.source_updated_at:
+            audit.append(f"源更新时间：{hit.source_updated_at}")
+        audit_text = f"；{'；'.join(audit)}" if audit else ""
+        blocks.append(
+            f"[证据 {index}] 文件：{hit.document_name}；位置：{location}{heading}{audit_text}\n{hit.content}"
+        )
     return "\n\n".join(blocks)
 
 

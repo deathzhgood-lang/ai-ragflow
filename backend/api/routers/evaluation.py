@@ -33,7 +33,7 @@ def evaluate(
         limit=request.limit,
         category=request.category,
         generate_answers=request.generate_answers,
-        owner_id=principal.user_id,
+        owner_id=principal.tenant_id,
     )
 
 
@@ -54,7 +54,7 @@ def run_parameter_experiment(
     principal: Principal = Depends(editor),
 ) -> dict:
     try:
-        return ExperimentRunner(service, principal.user_id).run(request)
+        return ExperimentRunner(service, principal.tenant_id).run(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -73,8 +73,8 @@ def run_parameter_experiment_background(
         kind="rag_evaluation",
         filename=payload.dataset,
         document_id=None,
-        work=lambda: ExperimentRunner(service, principal.user_id).run(payload),
-        owner_id=principal.user_id,
+        work=lambda: ExperimentRunner(service, principal.tenant_id).run(payload),
+        owner_id=principal.tenant_id,
     )
     return IndexJobView(**job)
 
@@ -83,7 +83,7 @@ def run_parameter_experiment_background(
 def list_parameter_experiments(
     principal: Principal = Depends(viewer),
 ) -> dict:
-    results = ExperimentRunner(service, principal.user_id).list_results()
+    results = ExperimentRunner(service, principal.tenant_id).list_results()
     return {"count": len(results), "results": results}
 
 
@@ -92,7 +92,7 @@ def get_parameter_experiment(
     run_id: str,
     principal: Principal = Depends(viewer),
 ) -> dict:
-    result = ExperimentRunner(service, principal.user_id).get_result(run_id)
+    result = ExperimentRunner(service, principal.tenant_id).get_result(run_id)
     if result is None:
         raise HTTPException(status_code=404, detail="实验结果不存在")
     return result

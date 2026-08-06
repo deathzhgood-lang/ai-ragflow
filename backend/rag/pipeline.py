@@ -160,21 +160,50 @@ class RAGService:
 
 要把方案落到你的机器上，还需要：基础模型名称、GPU 型号/显存、训练数据量，以及目标任务。"""
 
+    def _document_metadata(
+        self,
+        owner_id: str,
+        metadata: dict | None,
+        existing: dict | None = None,
+    ) -> dict:
+        values = metadata or {}
+        current = existing or {}
+        default_space = self.db.ensure_default_space(owner_id)
+        tags = values.get("tags", current.get("tags", []))
+        if not isinstance(tags, list):
+            tags = []
+        return {
+            "space_id": values.get("space_id") or current.get("space_id") or default_space["id"],
+            "document_version": values.get("document_version", current.get("document_version")),
+            "author": values.get("author", current.get("author")),
+            "source_updated_at": values.get("source_updated_at", current.get("source_updated_at")),
+            "tags_json": json.dumps(
+                list(dict.fromkeys(str(tag).strip() for tag in tags if str(tag).strip()))[:20],
+                ensure_ascii=False,
+            ),
+            "lifecycle_status": values.get(
+                "lifecycle_status", current.get("lifecycle_status", "active")
+            ),
+        }
+
     def ingest(
         self,
         filename: str,
         data: bytes,
         owner_id: str = "local-demo",
+        metadata: dict | None = None,
     ) -> tuple[dict, bool]:
         if not data:
             raise ValueError("上传文件为空。")
         if len(data) > 30 * 1024 * 1024:
             raise ValueError("单个文件不能超过 30 MB。")
         sha256 = hashlib.sha256(data).hexdigest()
+        document_metadata = self._document_metadata(owner_id, metadata)
         duplicate = self.db.find_duplicate(
             sha256,
             self.settings.embedding_profile,
             owner_id,
+            document_metadata["space_id"],
         )
         if duplicate:
             return duplicate, True
@@ -210,6 +239,7 @@ class RAGService:
             document = {
                 "id": document_id,
                 "owner_id": owner_id,
+                **document_metadata,
                 "name": Path(filename).name,
                 "file_type": extension.lstrip("."),
                 "size_bytes": len(data),
@@ -235,6 +265,7 @@ class RAGService:
         filename: str,
         data: bytes,
         owner_id: str = "local-demo",
+        metadata: dict | None = None,
     ) -> tuple[dict, bool]:
         """Incrementally replace one document without rebuilding unrelated vectors."""
         existing = self.db.get_document(document_id, owner_id)
@@ -245,8 +276,14 @@ class RAGService:
         if len(data) > 30 * 1024 * 1024:
             raise ValueError("单个文件不能超过 30 MB。")
         sha256 = hashlib.sha256(data).hexdigest()
+        document_metadata = self._document_metadata(owner_id, metadata, existing)
         if sha256 == existing["sha256"] and existing["embedding_profile"] == self.settings.embedding_profile:
-            return existing, True
+            refreshed = self.db.update_document_metadata(
+                document_id,
+                owner_id,
+                document_metadata,
+            )
+            return refreshed or existing, True
 
         parsed = parse_document(filename, data, self.parser_options)
         chunks = chunk_sections(parsed.sections, self.settings.chunk_size, self.settings.chunk_overlap)
@@ -275,6 +312,7 @@ class RAGService:
         document = {
             "id": document_id,
             "owner_id": owner_id,
+            **document_metadata,
             "name": Path(filename).name,
             "file_type": Path(filename).suffix.lower().lstrip("."),
             "size_bytes": len(data),
@@ -319,10 +357,15 @@ class RAGService:
             self.delete(document["id"], owner_id)
         return len(documents)
 
-    def list_documents(self, owner_id: str = "local-demo") -> list[dict]:
+    def list_documents(
+        self,
+        owner_id: str = "local-demo",
+        space_id: str | None = None,
+    ) -> list[dict]:
         return self.db.list_documents(
             self.settings.embedding_profile,
             owner_id,
+            space_id,
         )
 
     def warmup_models(self) -> dict[str, object]:
@@ -353,7 +396,19 @@ class RAGService:
                 if not old_path.exists():
                     failed += 1
                     continue
-                self.ingest(document["name"], old_path.read_bytes(), owner_id)
+                self.ingest(
+                    document["name"],
+                    old_path.read_bytes(),
+                    owner_id,
+                    {
+                        "space_id": document.get("space_id"),
+                        "document_version": document.get("document_version"),
+                        "author": document.get("author"),
+                        "source_updated_at": document.get("source_updated_at"),
+                        "tags": document.get("tags", []),
+                        "lifecycle_status": document.get("lifecycle_status", "active"),
+                    },
+                )
                 self.db.delete_document(document["id"], owner_id)
                 old_path.unlink(missing_ok=True)
                 migrated += 1
@@ -389,6 +444,7 @@ class RAGService:
                 self.settings.embedding_profile,
                 owner_id,
             )
+            if document.get("lifecycle_status", "active") == "active"
         }
         if requested_ids is None:
             return sorted(owned)
@@ -439,6 +495,7 @@ class RAGService:
         top_k: int | None = None,
         document_ids: list[str] | None = None,
         owner_id: str = "local-demo",
+        system_prompt: str | None = None,
     ) -> tuple[str, list[SearchHit], bool, str, QueryPlan]:
         plan = plan_query(self.settings, question, top_k)
         allowed_document_ids = self._owned_document_ids(owner_id, document_ids)
@@ -614,5 +671,6 @@ class RAGService:
             generation_hits,
             max_tokens=max_tokens,
             max_continuations=max_continuations,
+            system_prompt=system_prompt,
         )
         return answer, hits, True, mode, plan
