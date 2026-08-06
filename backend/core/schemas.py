@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 
 class DocumentSummary(BaseModel):
     id: str
+    space_id: str | None = None
+    space_name: str | None = None
     name: str
     file_type: str
     size_bytes: int
@@ -15,6 +17,55 @@ class DocumentSummary(BaseModel):
     chunk_count: int
     embedding_profile: str
     warnings: list[str] = []
+    document_version: str | None = None
+    author: str | None = None
+    source_updated_at: str | None = None
+    tags: list[str] = []
+    lifecycle_status: Literal["active", "deprecated", "archived"] = "active"
+    created_at: str
+
+
+class KnowledgeSpaceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    type: Literal["engineering", "api", "product", "bug", "business", "general"] = "engineering"
+    description: str = Field(default="", max_length=500)
+    visibility: Literal["restricted", "public"] = "restricted"
+
+
+class KnowledgeSpaceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    type: Literal["engineering", "api", "product", "bug", "business", "general"] | None = None
+    description: str | None = Field(default=None, max_length=500)
+    visibility: Literal["restricted", "public"] | None = None
+
+
+class KnowledgeSpaceSummary(BaseModel):
+    id: str
+    name: str
+    slug: str
+    type: str
+    description: str
+    visibility: str
+    status: str
+    permission: Literal["viewer", "editor", "admin"] = "viewer"
+    owner_user_id: str
+    document_count: int = 0
+    chunk_count: int = 0
+    last_document_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class KnowledgeSpacePermissionCreate(BaseModel):
+    subject_type: Literal["user", "role"]
+    subject_id: str = Field(min_length=1, max_length=120)
+    permission: Literal["viewer", "editor", "admin"]
+
+
+class KnowledgeSpacePermissionView(KnowledgeSpacePermissionCreate):
+    space_id: str
+    tenant_id: str
+    created_by: str
     created_at: str
 
 
@@ -41,6 +92,12 @@ class SourceView(BaseModel):
     semantic_score: float
     keyword_score: float
     rerank_score: float | None = None
+    space_id: str | None = None
+    space_name: str | None = None
+    document_version: str | None = None
+    author: str | None = None
+    source_updated_at: str | None = None
+    lifecycle_status: str | None = None
 
 
 class QueryPlanView(BaseModel):
@@ -56,16 +113,21 @@ class RouterDecisionView(BaseModel):
     confidence: float
     reason: str
     workflow: list[str]
+    domain: Literal["api", "troubleshooting", "technical", "product", "general"] = "general"
+    answer_template: Literal["technical", "troubleshooting", "process", "summary", "general"] = "general"
+    recommended_space_types: list[str] = []
 
 
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     top_k: int | None = Field(default=None, ge=1, le=20)
     document_ids: list[str] | None = None
+    space_ids: list[str] | None = None
 
 
 class SearchResponse(BaseModel):
     query: str
+    space_ids: list[str] = []
     plan: QueryPlanView
     results: list[SourceView]
     elapsed_ms: int
@@ -81,11 +143,13 @@ class ChatRequest(BaseModel):
     history: list[ChatMessage] = []
     top_k: int | None = Field(default=None, ge=2, le=20)
     document_ids: list[str] | None = None
+    space_ids: list[str] | None = None
     conversation_id: str | None = None
 
 
 class ChatResponse(BaseModel):
     conversation_id: str
+    space_ids: list[str] = []
     answer: str
     sources: list[SourceView]
     grounded: bool
@@ -98,6 +162,7 @@ class ChatResponse(BaseModel):
 
 class UserView(BaseModel):
     id: str
+    tenant_id: str
     display_name: str
     role: Literal["viewer", "editor", "admin"]
     created_at: str

@@ -17,6 +17,7 @@ ROLE_LEVEL = {"viewer": 1, "editor": 2, "admin": 3}
 @dataclass(frozen=True)
 class Principal:
     user_id: str
+    tenant_id: str
     name: str
     role: str
 
@@ -25,7 +26,7 @@ class AuthManager:
     def __init__(
         self,
         settings: Settings,
-        ensure_user: Callable[[str, str, str], None] | None = None,
+        ensure_user: Callable[[str, str, str, str | None], None] | None = None,
     ):
         self.enabled = settings.auth_enabled
         self._ensure_user = ensure_user
@@ -42,12 +43,19 @@ class AuthManager:
                 if isinstance(value, str):
                     principal = Principal(
                         user_id=f"api-{digest[:16]}",
+                        tenant_id=f"api-{digest[:16]}",
                         name="api-user",
                         role=value,
                     )
                 elif isinstance(value, dict):
                     principal = Principal(
                         user_id=str(value.get("user_id") or f"api-{digest[:16]}"),
+                        tenant_id=str(
+                            value.get("tenant_id")
+                            or value.get("organization_id")
+                            or value.get("user_id")
+                            or f"api-{digest[:16]}"
+                        ),
                         name=str(value.get("name") or "api-user"),
                         role=str(value.get("role") or "viewer"),
                     )
@@ -62,6 +70,7 @@ class AuthManager:
             if not self.enabled:
                 principal = Principal(
                     user_id="local-demo",
+                    tenant_id="local-demo",
                     name="本地演示用户",
                     role="admin",
                 )
@@ -70,6 +79,7 @@ class AuthManager:
                         principal.user_id,
                         principal.name,
                         principal.role,
+                        principal.tenant_id,
                     )
                 request.state.principal = principal
                 return principal
@@ -91,6 +101,7 @@ class AuthManager:
                     principal.user_id,
                     principal.name,
                     principal.role,
+                    principal.tenant_id,
                 )
             request.state.principal = principal
             return principal

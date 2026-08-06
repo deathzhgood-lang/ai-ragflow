@@ -2,7 +2,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from backend.api.dependencies import router_agent, service, settings, viewer
+from backend.api.dependencies import knowledge, router_agent, service, settings, viewer
 from backend.api.views import plan_view, router_view, source_view
 from backend.core.auth import Principal
 from backend.core.schemas import (
@@ -23,14 +23,33 @@ def debug_search(
     principal: Principal = Depends(viewer),
 ) -> SearchResponse:
     started = time.perf_counter()
+    decision = router_agent.route(request.query, request.document_ids)
+    try:
+        effective_space_ids = knowledge.select_space_ids(
+            principal.tenant_id,
+            principal.user_id,
+            principal.role,
+            request.space_ids,
+            decision.recommended_space_types,
+        )
+        document_scope = knowledge.resolve_document_scope(
+            principal.tenant_id,
+            effective_space_ids,
+            request.document_ids,
+            principal.user_id,
+            principal.role,
+        )
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=404, detail="知识域不存在或不可访问。") from exc
     hits, plan = service.search_with_plan(
         request.query,
         request.top_k,
-        request.document_ids,
-        owner_id=principal.user_id,
+        document_scope,
+        owner_id=principal.tenant_id,
     )
     return SearchResponse(
         query=request.query,
+        space_ids=effective_space_ids,
         plan=plan_view(plan),
         results=[source_view(hit) for hit in hits],
         elapsed_ms=round((time.perf_counter() - started) * 1000),
@@ -48,6 +67,27 @@ def chat(
     principal: Principal = Depends(viewer),
 ) -> ChatResponse:
     started = time.perf_counter()
+    decision = router_agent.route(request.question, request.document_ids)
+    effective_space_ids: list[str] = []
+    document_scope = request.document_ids
+    if decision.intent != "casual_chat":
+        try:
+            effective_space_ids = knowledge.select_space_ids(
+                principal.tenant_id,
+                principal.user_id,
+                principal.role,
+                request.space_ids,
+                decision.recommended_space_types,
+            )
+            document_scope = knowledge.resolve_document_scope(
+                principal.tenant_id,
+                effective_space_ids,
+                request.document_ids,
+                principal.user_id,
+                principal.role,
+            )
+        except (KeyError, PermissionError) as exc:
+            raise HTTPException(status_code=404, detail="知识域不存在或不可访问。") from exc
     if request.conversation_id:
         conversation = service.db.get_conversation(
             request.conversation_id,
@@ -82,8 +122,9 @@ def chat(
             request.question,
             history,
             request.top_k,
-            request.document_ids,
-            principal.user_id,
+            document_scope,
+            principal.tenant_id,
+            decision,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -109,6 +150,7 @@ def chat(
     )
     return ChatResponse(
         conversation_id=conversation["id"],
+        space_ids=effective_space_ids,
         answer=result.answer,
         sources=sources,
         grounded=result.grounded,

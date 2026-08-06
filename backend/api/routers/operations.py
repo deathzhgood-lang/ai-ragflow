@@ -16,7 +16,7 @@ def rebuild_index(
     request: Request,
     principal: Principal = Depends(admin),
 ) -> dict[str, int]:
-    result = service.reindex_all(principal.user_id)
+    result = service.reindex_all(principal.tenant_id)
     write_audit(request, principal, "index.rebuild", "knowledge-base", **result)
     return result
 
@@ -30,8 +30,8 @@ def rebuild_index_background(
         "rebuild",
         None,
         None,
-        lambda: service.reindex_all(principal.user_id),
-        owner_id=principal.user_id,
+        lambda: service.reindex_all(principal.tenant_id),
+        owner_id=principal.tenant_id,
     )
     write_audit(request, principal, "index.rebuild.enqueue", job["id"])
     return IndexJobView(**job)
@@ -54,7 +54,7 @@ def list_jobs(
 ) -> list[IndexJobView]:
     return [
         IndexJobView(**job)
-        for job in service.db.list_jobs(limit, principal.user_id)
+        for job in service.db.list_jobs(limit, principal.tenant_id)
     ]
 
 
@@ -63,7 +63,7 @@ def get_job(
     job_id: str,
     principal: Principal = Depends(editor),
 ) -> IndexJobView:
-    job = service.db.get_job(job_id, principal.user_id)
+    job = service.db.get_job(job_id, principal.tenant_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在。")
     return IndexJobView(**job)
@@ -78,7 +78,7 @@ def load_demo_document(
     document, duplicate = service.ingest(
         sample.name,
         sample.read_bytes(),
-        principal.user_id,
+        principal.tenant_id,
     )
     write_audit(request, principal, "demo.load", document["id"], duplicate=duplicate)
     return document_view(document)

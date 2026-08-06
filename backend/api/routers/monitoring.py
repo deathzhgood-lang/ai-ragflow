@@ -23,4 +23,4 @@ def audit_logs(
     limit: int = 100,
     principal: Principal = Depends(admin),
 ) -> list[dict]:
-    return service.db.list_audit_logs(limit, principal.user_id)
+    return service.db.list_audit_logs(limit, principal.tenant_id)

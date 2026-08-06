@@ -10,11 +10,13 @@ from backend.agent.workflow import RouterAgent
 from backend.core.config import get_settings
 from backend.observability.runtime import MetricsCollector, configure_logging
 from backend.rag.pipeline import RAGService
+from backend.knowledge.service import KnowledgeService
 from backend.workers.index_manager import BackgroundIndexManager
 
 
 settings = get_settings()
 service = RAGService(settings)
+knowledge = KnowledgeService(service.db)
 router_agent = RouterAgent(service)
 auth = AuthManager(settings, service.db.ensure_user)
 jobs = BackgroundIndexManager(service.db, settings.background_workers)

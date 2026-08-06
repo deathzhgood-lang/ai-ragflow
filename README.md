@@ -1,6 +1,6 @@
-# 知流 AI · 人工智能专家知识库
+# Enterprise Knowledge Copilot · 企业研发知识智能助手
 
-一个可直接演示的中文文档知识问答系统。它不只是返回答案，还能展示文档如何被解析和切割、问题召回了哪些原文、每条证据的检索得分，以及最终答案引用了哪些切块。
+面向企业研发团队的知识服务平台。系统以 Knowledge Space 组织技术文档、API 规范、故障记录和产品资料，在保留原有 RAG 技术链路的基础上，为每次问答限定知识边界并返回可审计引用。
 
 ## 已实现功能
 
@@ -29,9 +29,25 @@
 - `viewer/editor/admin` 权限、审计日志、JSON 请求日志、JSON/Prometheus 监控指标
 - 用户身份、会话和消息持久化，支持历史会话恢复、重命名与删除
 - 文档、向量检索结果、后台任务、评测结果和审计记录按用户隔离
+- 企业 Knowledge Space 管理，支持按团队或业务域隔离文档与检索范围
+- 企业租户 `tenant_id`、全局角色和 Knowledge Space 授权组成的 RBAC 权限模型
+- Domain Router 自动识别 API 查询、故障排查、技术方案与产品流程，并选择匹配知识域
+- 技术、故障和流程问题分别使用可审计的结构化回答模板
+- 文档版本、作者、源更新时间、标签和生命周期元数据
+- 智能问答与检索实验支持知识域范围，引用返回知识域和文档版本
 - `ai_rag_eval_v2` 104题人工智能领域黄金集、baseline/optimized 对照实验与分层指标
 
-## 2.0 新增接口
+## 企业知识接口
+
+- `GET/POST /api/knowledge-spaces`：列出或创建当前用户的知识域
+- `GET/PATCH/DELETE /api/knowledge-spaces/{id}`：查看、修改或归档知识域
+- `GET /api/knowledge-spaces/{id}/documents`：查看知识域内文档
+- `GET/POST/DELETE /api/knowledge-spaces/{id}/permissions`：查看、授予或撤销用户/角色权限
+- `GET /api/documents?space_id={id}`：按知识域筛选文档
+- 文档上传与更新表单支持 `space_id`、`document_version`、`author`、`source_updated_at`、`tags` 和 `lifecycle_status`
+- `/api/chat` 与 `/api/search` 请求支持 `space_ids`，后端会与用户可访问文档求交集
+
+## 现有工程接口
 
 - `POST /api/documents/background`：后台上传、解析、OCR、切块和索引
 - `PUT /api/documents/{id}` 与 `PUT /api/documents/{id}/background`：稳定文档 ID 的增量更新
@@ -43,7 +59,7 @@
 - `GET/POST /api/conversations`：查看或创建当前用户会话
 - `GET/PATCH/DELETE /api/conversations/{id}`：恢复、重命名或删除会话
 
-鉴权默认关闭，以保持现有前端开箱即用，此时使用 `local-demo` 演示用户。生产或多人演示时设置 `AUTH_ENABLED=true`，并在 `RAG_API_KEYS` 中为每个使用者配置稳定且唯一的 `user_id`、显示名称及 `viewer`、`editor`、`admin` 角色。原始密钥不会写入日志或数据库。
+鉴权默认关闭，以保持现有前端开箱即用，此时使用 `local-demo` 演示用户。生产或多人演示时设置 `AUTH_ENABLED=true`：同一企业成员配置相同的 `tenant_id`，每个人使用唯一 `user_id`，再分配 `viewer`、`editor`、`admin` 全局角色和知识域权限。原始密钥不会写入日志或数据库。
 
 ## 目录
 
@@ -52,6 +68,7 @@ app/                    Web 界面
 backend/api/            FastAPI 应用、依赖与分组路由
 backend/core/           配置、共享请求模型与安全组件
 backend/rag/            文档解析、切块、向量、检索、重排与生成
+backend/knowledge/      企业知识域生命周期与租户安全检索范围
 backend/agent/          查询意图分类及后续受控工作流边界
 backend/evaluation/     评测数据、指标与评测流水线
 backend/database/       当前 SQLite 持久化适配器
@@ -143,11 +160,11 @@ powershell -ExecutionPolicy Bypass `
 
 ## 演示路线
 
-1. 打开“文档与切块”，查看已录入的人工智能专题知识和论文。
-2. 点击文档检查标题识别、切块边界和完整内容。
-3. 打开“检索实验”，查询“RAG 和模型微调应该如何选择”，检查召回原文和分数。
-4. 回到“知识问答”，提问并点击答案引用编号查看证据。
-5. 可继续问一个知识库没有回答的问题，验证系统是否拒绝编造。
+1. 打开“企业知识中心”，查看知识域、文档和切块统计，并创建一个业务知识域。
+2. 进入“知识域与文档”，填写版本、作者和标签后上传资料，检查结构化切块。
+3. 打开“检索实验”，选择知识域并检查 Dense、BM25、RRF 与 Rerank 结果。
+4. 回到“智能问答”，限定知识域提问，点击引用查看文档、章节、版本和原文证据。
+5. 切换知识域或提出无答案问题，验证数据边界与拒答行为。
 
 推荐问题：
 
@@ -186,12 +203,14 @@ Markdown快照保存在 `backend/evaluation/results/`。本轮 CPU Reranker、To
 
 ```text
 用户问题
+  → Domain Router 判断 API / 故障 / 技术 / 产品领域
+  → RBAC 过滤可访问知识域并自动选择匹配领域
   → 本地 Qwen3.5 独立问题改写 + 同义检索表达
   → BGE-M3 Dense 召回 + BM25 关键词召回
   → RRF 融合前 30 个候选
   → 查询路由选择精确/事实/比较/多跳/宽泛策略，最终保留 3—6 条证据
   → BGE Reranker 重排并保留前 K 条
-  → 低相关度拒答 / 本地 Qwen3.5 严格依据证据回答
+  → 低相关度拒答 / 领域回答模板 / 本地 Qwen3.5 严格依据证据回答
 ```
 
 ## 当前边界

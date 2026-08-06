@@ -35,6 +35,7 @@ def test_role_permissions_and_invalid_key(tmp_path, monkeypatch):
     manager = AuthManager(settings)
     principal = asyncio.run(manager.require("editor")(_request("editor-secret")))
     assert principal.user_id
+    assert principal.tenant_id == principal.user_id
     assert principal.name == "indexer"
     assert principal.role == "editor"
 
@@ -64,4 +65,23 @@ def test_auth_principal_has_stable_explicit_user_id(tmp_path, monkeypatch):
     principal = asyncio.run(manager.require("viewer")(_request("member-secret")))
 
     assert principal.user_id == "team-member-01"
-    assert users == [("team-member-01", "成员一", "viewer")]
+    assert principal.tenant_id == "team-member-01"
+    assert users == [("team-member-01", "成员一", "viewer", "team-member-01")]
+
+
+def test_auth_supports_shared_enterprise_tenant(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MODEL_CACHE_DIR", str(tmp_path / "models"))
+    settings = replace(
+        get_settings(),
+        auth_enabled=True,
+        api_keys_json=(
+            '{"member-secret":'
+            '{"user_id":"member-02","tenant_id":"enterprise-a",'
+            '"name":"成员二","role":"editor"}}'
+        ),
+    )
+    manager = AuthManager(settings)
+    principal = asyncio.run(manager.require("viewer")(_request("member-secret")))
+    assert principal.user_id == "member-02"
+    assert principal.tenant_id == "enterprise-a"
