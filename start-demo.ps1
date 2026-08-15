@@ -28,7 +28,7 @@ $CurrentPath = $env:Path
 [Environment]::SetEnvironmentVariable("PATH", $null, [EnvironmentVariableTarget]::Process)
 [Environment]::SetEnvironmentVariable("Path", $CurrentPath, [EnvironmentVariableTarget]::Process)
 
-foreach ($port in @(3000, 8000, 8081)) {
+foreach ($port in @(3000, 8000, 8100, 8081)) {
     $listenerProcessId = Get-ListeningProcessId -Port $port
     if ($listenerProcessId) {
         throw "Port $port is already in use. Run stop-demo.ps1 or close the existing service."
@@ -65,6 +65,9 @@ if (-not (Test-Path -LiteralPath $Vinext)) {
 $FrontendServer = Join-Path $Root "dist\server"
 if (-not (Test-Path -LiteralPath $FrontendServer)) {
     Write-Host "Building frontend for the first start..." -ForegroundColor Yellow
+    # The authenticated frontend must always call the same-origin /api proxy.
+    # Do not let a machine-level development variable get baked into the bundle.
+    $env:NEXT_PUBLIC_API_BASE = ""
     & $Node $Vinext build
     if ($LASTEXITCODE -ne 0) {
         throw "Frontend build failed."
@@ -77,6 +80,31 @@ if (-not (Test-Path -LiteralPath (Join-Path $Root ".env"))) {
 
 $WarmupHeaders = @{}
 $EnvFile = Join-Path $Root ".env"
+$KnowledgeTokenFile = Join-Path $Runtime "secrets\knowledge-service-token.txt"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $KnowledgeTokenFile) | Out-Null
+if (-not (Test-Path -LiteralPath $KnowledgeTokenFile)) {
+    $tokenBytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokenBytes)
+    $knowledgeToken = [Convert]::ToBase64String($tokenBytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
+    [IO.File]::WriteAllText($KnowledgeTokenFile, $knowledgeToken, [Text.UTF8Encoding]::new($false))
+}
+$env:KNOWLEDGE_SERVICE_TOKEN = [IO.File]::ReadAllText($KnowledgeTokenFile).Trim()
+if (-not $env:KNOWLEDGE_SERVICE_TENANT_ID) { $env:KNOWLEDGE_SERVICE_TENANT_ID = "local-demo" }
+function Get-DotEnvValue {
+    param(
+        [string]$Name,
+        [string]$DefaultValue = ""
+    )
+
+    $line = Get-Content -LiteralPath $script:EnvFile |
+        Where-Object { $_ -match "^$([regex]::Escape($Name))=(.*)$" } |
+        Select-Object -Last 1
+    if ($line -and $line -match "^$([regex]::Escape($Name))=(.*)$") {
+        return $Matches[1].Trim()
+    }
+    return $DefaultValue
+}
+
 $AuthEnabledLine = Get-Content -LiteralPath $EnvFile | Where-Object { $_ -match '^AUTH_ENABLED=(.+)$' } | Select-Object -Last 1
 if ($AuthEnabledLine -and $Matches[1].Trim().ToLowerInvariant() -in @("1", "true", "yes", "on")) {
     $ApiKeysLine = Get-Content -LiteralPath $EnvFile | Where-Object { $_ -match '^RAG_API_KEYS=(.+)$' } | Select-Object -Last 1
@@ -92,20 +120,42 @@ if ($AuthEnabledLine -and $Matches[1].Trim().ToLowerInvariant() -in @("1", "true
 $deviceOutput = (& $LlamaServer --list-devices 2>&1 | Out-String)
 $vulkanDevices = [regex]::Matches(
     $deviceOutput,
-    "(?m)^\s*(Vulkan\d+):.+\((\d+) MiB,\s*(\d+) MiB free\)"
+    "(?m)^\s*(Vulkan\d+):\s*(.+?)\s*\((\d+) MiB,\s*(\d+) MiB free\)"
 ) | ForEach-Object {
     [PSCustomObject]@{
         Name = $_.Groups[1].Value
-        FreeMemoryMiB = [int]$_.Groups[3].Value
+        Description = $_.Groups[2].Value.Trim()
+        FreeMemoryMiB = [int]$_.Groups[4].Value
+        IsDiscrete = $_.Groups[2].Value -match "NVIDIA|Radeon RX|Radeon Pro|Arc A"
     }
-} | Sort-Object FreeMemoryMiB -Descending
-$selectedVulkanDevice = $vulkanDevices | Select-Object -First 1
+}
+$configuredDevice = Get-DotEnvValue -Name "LLAMA_DEVICE" -DefaultValue "auto"
+$selectedVulkanDevice = $null
+if ($configuredDevice -match '^Vulkan\d+$') {
+    $selectedVulkanDevice = $vulkanDevices |
+        Where-Object { $_.Name -eq $configuredDevice } |
+        Select-Object -First 1
+    if (-not $selectedVulkanDevice) {
+        Write-Warning "Configured LLAMA_DEVICE=$configuredDevice is unavailable; falling back to automatic selection."
+    }
+}
+if (-not $selectedVulkanDevice -and $configuredDevice -ne "cpu") {
+    # 独立显卡即使可用显存较少，通常也比共享内存核显具有更高的生成吞吐。
+    $selectedVulkanDevice = $vulkanDevices |
+        Sort-Object @{ Expression = "IsDiscrete"; Descending = $true }, @{ Expression = "FreeMemoryMiB"; Descending = $true } |
+        Select-Object -First 1
+}
+$llamaContextSize = 4096
+$configuredContextSize = Get-DotEnvValue -Name "LLAMA_CTX_SIZE" -DefaultValue "4096"
+if ($configuredContextSize -match '^\d+$') {
+    $llamaContextSize = [math]::Min(16384, [math]::Max(2048, [int]$configuredContextSize))
+}
 $LlamaArguments = @(
     "--model", $LlamaModel,
     "--alias", "Qwen3.5-2B-Q4_K_M",
     "--host", "127.0.0.1",
     "--port", "8081",
-    "--ctx-size", "8192",
+    "--ctx-size", "$llamaContextSize",
     "--threads", "6",
     "--threads-batch", "8",
     "--parallel", "1",
@@ -123,7 +173,7 @@ if ($selectedVulkanDevice) {
         "--fit", "on",
         "--fit-target", "256"
     )
-    Write-Host "Selected $($selectedVulkanDevice.Name) with $($selectedVulkanDevice.FreeMemoryMiB) MiB free memory." -ForegroundColor DarkCyan
+    Write-Host "Selected $($selectedVulkanDevice.Name) ($($selectedVulkanDevice.Description)) with $($selectedVulkanDevice.FreeMemoryMiB) MiB free memory; context=$llamaContextSize." -ForegroundColor DarkCyan
 } else {
     $LlamaArguments += @("--device", "none", "--gpu-layers", "0")
 }
@@ -164,7 +214,7 @@ if (-not $LlamaReady) {
 Write-Host "Qwen3.5 local model is ready." -ForegroundColor Green
 
 $backend = Start-Process -FilePath $Python `
-    -ArgumentList @("-m", "uvicorn", "backend.api.app:app", "--host", "127.0.0.1", "--port", "8000") `
+    -ArgumentList @("scripts\run_backend.py", "--local-host", "127.0.0.1", "--local-port", "8000", "--service-host", "0.0.0.0", "--service-port", "8100") `
     -WorkingDirectory $Root -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $LogDir "backend.out.log") `
     -RedirectStandardError (Join-Path $LogDir "backend.err.log")
@@ -204,5 +254,6 @@ if ($BackendReady) {
 Write-Host "Knowledge Flow RAG is starting..." -ForegroundColor Cyan
 Write-Host "Web:  http://localhost:3000"
 Write-Host "API:  http://127.0.0.1:8000/docs"
+Write-Host "DevFlow API: http://127.0.0.1:8100/docs (LAN: http://<this-pc-ip>:8100)"
 Write-Host "LLM:  Qwen3.5-2B-Q4_K_M (local Vulkan, port 8081)"
 Write-Host "Logs: D:\ragagent-runtime\logs"

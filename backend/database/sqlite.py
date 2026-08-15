@@ -30,11 +30,55 @@ class Database:
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     tenant_id TEXT NOT NULL,
+                    email TEXT,
                     display_name TEXT NOT NULL,
                     role TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    last_login_at TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS tenants (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS user_credentials (
+                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    password_hash TEXT NOT NULL,
+                    must_change_password INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS auth_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    user_agent TEXT,
+                    ip_address TEXT,
+                    created_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS auth_sessions_user_active_idx
+                    ON auth_sessions(user_id, expires_at, revoked_at);
+                CREATE TABLE IF NOT EXISTS invitations (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+                    email TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    expires_at TEXT NOT NULL,
+                    accepted_at TEXT,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS invitations_tenant_created_idx
+                    ON invitations(tenant_id, created_at DESC);
                 CREATE TABLE IF NOT EXISTS knowledge_spaces (
                     id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL,
@@ -78,6 +122,11 @@ class Database:
                     source_updated_at TEXT,
                     tags_json TEXT NOT NULL DEFAULT '[]',
                     lifecycle_status TEXT NOT NULL DEFAULT 'active',
+                    document_type TEXT NOT NULL DEFAULT 'general',
+                    service_name TEXT,
+                    access_level TEXT NOT NULL DEFAULT 'tenant',
+                    allowed_users_json TEXT NOT NULL DEFAULT '[]',
+                    allowed_groups_json TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS documents_sha_idx ON documents(sha256, embedding_profile);
@@ -155,6 +204,14 @@ class Database:
                 "tenant_id",
                 "TEXT",
             )
+            self._ensure_column(connection, "users", "email", "TEXT")
+            self._ensure_column(
+                connection,
+                "users",
+                "status",
+                "TEXT NOT NULL DEFAULT 'active'",
+            )
+            self._ensure_column(connection, "users", "last_login_at", "TEXT")
             connection.execute(
                 "UPDATE users SET tenant_id = id WHERE tenant_id IS NULL OR tenant_id = ''"
             )
@@ -179,6 +236,19 @@ class Database:
                 "documents",
                 "lifecycle_status",
                 "TEXT NOT NULL DEFAULT 'active'",
+            )
+            self._ensure_column(
+                connection, "documents", "document_type", "TEXT NOT NULL DEFAULT 'general'"
+            )
+            self._ensure_column(connection, "documents", "service_name", "TEXT")
+            self._ensure_column(
+                connection, "documents", "access_level", "TEXT NOT NULL DEFAULT 'tenant'"
+            )
+            self._ensure_column(
+                connection, "documents", "allowed_users_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._ensure_column(
+                connection, "documents", "allowed_groups_json", "TEXT NOT NULL DEFAULT '[]'"
             )
             self._ensure_column(
                 connection,
@@ -222,7 +292,21 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS knowledge_space_permissions_subject_idx "
                 "ON knowledge_space_permissions(tenant_id, subject_type, subject_id, permission)"
             )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx "
+                "ON users(lower(email)) WHERE email IS NOT NULL AND email != ''"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS users_tenant_status_idx "
+                "ON users(tenant_id, status, created_at DESC)"
+            )
             now = datetime.now(timezone.utc).isoformat()
+            connection.execute(
+                """INSERT INTO tenants (id, name, status, created_at, updated_at)
+                VALUES ('local-demo', '知流智能科技', 'active', ?, ?)
+                ON CONFLICT(id) DO NOTHING""",
+                (now, now),
+            )
             connection.execute(
                 """INSERT INTO users (id, tenant_id, display_name, role, created_at, updated_at)
                 VALUES ('local-demo', 'local-demo', '本地演示用户', 'admin', ?, ?)
@@ -470,6 +554,202 @@ class Database:
                 (user_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT u.*, c.password_hash, c.must_change_password
+                FROM users u
+                JOIN user_credentials c ON c.user_id = u.id
+                WHERE lower(u.email) = lower(?)""",
+                (email.strip(),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_user_auth(self, user_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT u.*, c.password_hash, c.must_change_password
+                FROM users u
+                JOIN user_credentials c ON c.user_id = u.id
+                WHERE u.id = ?""",
+                (user_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_user_account(
+        self,
+        *,
+        user_id: str,
+        tenant_id: str,
+        email: str,
+        display_name: str,
+        role: str,
+        password_hash: str,
+        must_change_password: bool = False,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT INTO tenants (id, name, status, created_at, updated_at)
+                VALUES (?, ?, 'active', ?, ?)
+                ON CONFLICT(id) DO NOTHING""",
+                (tenant_id, tenant_id, now, now),
+            )
+            connection.execute(
+                """INSERT INTO users
+                (id, tenant_id, email, display_name, role, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'active', ?, ?)""",
+                (user_id, tenant_id, email.strip().lower(), display_name.strip(), role, now, now),
+            )
+            connection.execute(
+                """INSERT INTO user_credentials
+                (user_id, password_hash, must_change_password, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)""",
+                (user_id, password_hash, int(must_change_password), now, now),
+            )
+        return self.get_user(user_id) or {}
+
+    def list_tenant_users(self, tenant_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT u.*, COALESCE(c.must_change_password, 0) AS must_change_password
+                FROM users u
+                LEFT JOIN user_credentials c ON c.user_id = u.id
+                WHERE u.tenant_id = ?
+                ORDER BY CASE u.role WHEN 'admin' THEN 1 WHEN 'editor' THEN 2 ELSE 3 END,
+                         u.created_at""",
+                (tenant_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_user_role(self, user_id: str, tenant_id: str, role: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "UPDATE users SET role = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+                (role, now, user_id, tenant_id),
+            )
+        return self.get_user(user_id)
+
+    def set_user_status(self, user_id: str, tenant_id: str, status: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+                (status, now, user_id, tenant_id),
+            )
+            if status != "active":
+                connection.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                    (now, user_id),
+                )
+        return self.get_user(user_id)
+
+    def set_user_password(
+        self,
+        user_id: str,
+        password_hash: str,
+        must_change_password: bool = False,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """UPDATE user_credentials
+                SET password_hash = ?, must_change_password = ?, updated_at = ?
+                WHERE user_id = ?""",
+                (password_hash, int(must_change_password), now, user_id),
+            )
+
+    def mark_user_login(self, user_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, user_id),
+            )
+
+    def create_auth_session(self, session: dict[str, Any]) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT INTO auth_sessions
+                (id, user_id, token_hash, expires_at, revoked_at, user_agent,
+                 ip_address, created_at, last_seen_at)
+                VALUES (:id, :user_id, :token_hash, :expires_at, :revoked_at,
+                        :user_agent, :ip_address, :created_at, :last_seen_at)""",
+                session,
+            )
+
+    def get_auth_session(self, token_hash: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT s.*, u.tenant_id, u.email, u.display_name, u.role, u.status,
+                          COALESCE(c.must_change_password, 0) AS must_change_password
+                FROM auth_sessions s
+                JOIN users u ON u.id = s.user_id
+                JOIN user_credentials c ON c.user_id = u.id
+                WHERE s.token_hash = ? AND s.revoked_at IS NULL
+                  AND s.expires_at > ? AND u.status = 'active'""",
+                (token_hash, now),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def revoke_auth_session(self, token_hash: str) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+                (now, token_hash),
+            )
+        return cursor.rowcount > 0
+
+    def revoke_user_sessions(self, user_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                (now, user_id),
+            )
+
+    def create_invitation(self, invitation: dict[str, Any]) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT INTO invitations
+                (id, tenant_id, email, display_name, role, token_hash, expires_at,
+                 accepted_at, created_by, created_at)
+                VALUES (:id, :tenant_id, :email, :display_name, :role, :token_hash,
+                        :expires_at, :accepted_at, :created_by, :created_at)""",
+                invitation,
+            )
+
+    def get_invitation(self, token_hash: str) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM invitations
+                WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?""",
+                (token_hash, now),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def accept_invitation(self, invitation_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "UPDATE invitations SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL",
+                (now, invitation_id),
+            )
+
+    def list_invitations(self, tenant_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT id, tenant_id, email, display_name, role, expires_at,
+                          accepted_at, created_by, created_at
+                FROM invitations WHERE tenant_id = ? ORDER BY created_at DESC""",
+                (tenant_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     @staticmethod
     def _space(row: sqlite3.Row) -> dict[str, Any]:
@@ -742,6 +1022,8 @@ class Database:
         item = dict(row)
         item["warnings"] = json.loads(item.pop("warnings_json") or "[]")
         item["tags"] = json.loads(item.pop("tags_json") or "[]")
+        item["allowed_users"] = json.loads(item.pop("allowed_users_json") or "[]")
+        item["allowed_groups"] = json.loads(item.pop("allowed_groups_json") or "[]")
         return item
 
     def list_documents(
@@ -817,11 +1099,13 @@ class Database:
                 """INSERT INTO documents
                 (id, owner_id, space_id, name, file_type, size_bytes, sha256, file_path, status,
                  page_count, chunk_count, embedding_profile, warnings_json, document_version,
-                 author, source_updated_at, tags_json, lifecycle_status, created_at)
+                 author, source_updated_at, tags_json, lifecycle_status, document_type,
+                 service_name, access_level, allowed_users_json, allowed_groups_json, created_at)
                 VALUES (:id, :owner_id, :space_id, :name, :file_type, :size_bytes, :sha256, :file_path,
                         :status, :page_count, :chunk_count, :embedding_profile, :warnings_json,
                         :document_version, :author, :source_updated_at, :tags_json,
-                        :lifecycle_status, :created_at)""",
+                        :lifecycle_status, :document_type, :service_name, :access_level,
+                        :allowed_users_json, :allowed_groups_json, :created_at)""",
                 document,
             )
             connection.executemany(
@@ -844,6 +1128,9 @@ class Database:
                 embedding_profile=:embedding_profile, warnings_json=:warnings_json,
                 document_version=:document_version, author=:author, source_updated_at=:source_updated_at,
                 tags_json=:tags_json, lifecycle_status=:lifecycle_status, created_at=:created_at
+                , document_type=:document_type, service_name=:service_name,
+                access_level=:access_level, allowed_users_json=:allowed_users_json,
+                allowed_groups_json=:allowed_groups_json
                 WHERE id=:id""",
                 document,
             )
@@ -868,6 +1155,11 @@ class Database:
             "source_updated_at",
             "tags_json",
             "lifecycle_status",
+            "document_type",
+            "service_name",
+            "access_level",
+            "allowed_users_json",
+            "allowed_groups_json",
         }
         values = {key: value for key, value in metadata.items() if key in allowed}
         if values:
@@ -912,7 +1204,8 @@ class Database:
     def chunks_for_profile(self, profile: str, document_ids: list[str] | None = None) -> list[dict[str, Any]]:
         query = """
             SELECT c.*, d.name AS document_name, d.space_id, ks.name AS space_name,
-                   d.document_version, d.author, d.source_updated_at, d.lifecycle_status
+                   d.document_version, d.author, d.source_updated_at, d.lifecycle_status,
+                   d.document_type, d.service_name, d.tags_json
             FROM chunks c JOIN documents d ON d.id = c.document_id
             LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id
             WHERE c.embedding_profile = ?
@@ -933,7 +1226,8 @@ class Database:
         with self._connect() as connection:
             rows = connection.execute(
                 f"""SELECT c.*, d.name AS document_name, d.space_id, ks.name AS space_name,
-                    d.document_version, d.author, d.source_updated_at, d.lifecycle_status
+                    d.document_version, d.author, d.source_updated_at, d.lifecycle_status,
+                    d.document_type, d.service_name, d.tags_json
                 FROM chunks c JOIN documents d ON d.id = c.document_id
                 LEFT JOIN knowledge_spaces ks ON ks.id = d.space_id
                 WHERE c.id IN ({placeholders})""",

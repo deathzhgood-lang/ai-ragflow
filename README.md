@@ -17,9 +17,11 @@
 - BM25 + Dense 多查询召回，使用 RRF 融合不同分数尺度
 - BGE Reranker V2 M3：召回 30 条后按问题复杂度精排 3—6 条，256 token 截断、批量推理
 - Qwen3.5-2B 本地模型基于对话历史改写问题并生成多路检索表达
+- 标准化事故文档采用受控工作流，自动补齐现象、根因、修复、验证和回滚章节，避免小模型错引或反向改写故障原因
 - 文件名、章节、页码上下文增强向量，原文仍用于最终引用
 - 相邻切块、近重复证据去冗余和多文档结果平衡
 - llama.cpp Vulkan 本地推理与 OpenAI 兼容 Chat API
+- llama.cpp 启动时优先选择独立显卡，并支持通过 `LLAMA_DEVICE`、`LLAMA_CTX_SIZE` 固定推理设备和上下文
 - 严格基于证据回答、引用编号、低相关度拒答
 - 长回答默认提供 1800 token 额度，触及长度上限时自动续写一次并完整收尾
 - 未配置 API 时的离线向量与原文摘录演示模式
@@ -27,6 +29,7 @@
 - 查询意图路由与自适应 `top_k`：精确、事实、比较、多跳、宽泛五类路径
 - 单文档增量更新、持久化后台索引队列与任务状态查询
 - `viewer/editor/admin` 权限、审计日志、JSON 请求日志、JSON/Prometheus 监控指标
+- 邀请制企业账号、scrypt 密码哈希、HttpOnly Cookie 会话、登录限流与账号停用
 - 用户身份、会话和消息持久化，支持历史会话恢复、重命名与删除
 - 文档、向量检索结果、后台任务、评测结果和审计记录按用户隔离
 - 企业 Knowledge Space 管理，支持按团队或业务域隔离文档与检索范围
@@ -59,7 +62,16 @@
 - `GET/POST /api/conversations`：查看或创建当前用户会话
 - `GET/PATCH/DELETE /api/conversations/{id}`：恢复、重命名或删除会话
 
-鉴权默认关闭，以保持现有前端开箱即用，此时使用 `local-demo` 演示用户。生产或多人演示时设置 `AUTH_ENABLED=true`：同一企业成员配置相同的 `tenant_id`，每个人使用唯一 `user_id`，再分配 `viewer`、`editor`、`admin` 全局角色和知识域权限。原始密钥不会写入日志或数据库。
+浏览器使用企业邮箱和密码登录，服务端只保存 scrypt 密码哈希与随机会话摘要，Cookie 设置为 HttpOnly、SameSite=Strict；前端脚本无法读取会话令牌。系统不开放公共注册，由管理员在“成员与权限”中生成 72 小时一次性邀请链接。`viewer`、`editor`、`admin` 全局角色与 Knowledge Space 授权共同决定访问范围。`X-API-Key` 仅保留给索引脚本、健康预热等服务端调用，Cloudflare 前端代理不会把服务密钥赋予浏览器用户。
+
+演示账号可通过 `scripts/seed_demo_users.py` 初始化或重置，密码必须通过命令参数传入，不会写入 Git 仓库：
+
+```powershell
+D:\ragagent-runtime\.venv\Scripts\python.exe scripts\seed_demo_users.py `
+  --admin-password "your-strong-admin-password" `
+  --editor-password "your-strong-editor-password" `
+  --viewer-password "your-strong-viewer-password"
+```
 
 ## 目录
 
@@ -96,6 +108,8 @@ FastAPI调用示例和接口字段说明见 `backend/api/README.md`。
 LLM_API_BASE=http://127.0.0.1:8081/v1
 LLM_API_KEY=local-only
 LLM_MODEL=Qwen3.5-2B-Q4_K_M
+LLAMA_DEVICE=auto
+LLAMA_CTX_SIZE=4096
 EMBEDDING_BACKEND=bge-m3
 EMBEDDING_MODEL=BAAI/bge-m3
 RERANKER_ENABLED=true

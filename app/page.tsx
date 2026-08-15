@@ -2,15 +2,11 @@
 
 import { ChangeEvent, DragEvent, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-// Empty means same-origin /api. The Cloudflare Worker forwards it to FastAPI,
-// while NEXT_PUBLIC_API_BASE remains available for a deliberately split UI/API.
-const CONFIGURED_API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
-
 function apiBase() {
-  if (CONFIGURED_API_BASE) return CONFIGURED_API_BASE;
-  if (typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
-    return `http://${window.location.hostname}:8000`;
-  }
+  // Authentication uses an HttpOnly, SameSite cookie. API calls must therefore
+  // stay on the page origin and pass through the Worker proxy; using localhost
+  // for the UI and 127.0.0.1 for the API makes browsers treat them as different
+  // sites and silently drops the authenticated session.
   return "";
 }
 
@@ -92,6 +88,35 @@ type KnowledgeSpace = {
   last_document_at?: string;
   created_at: string;
   updated_at: string;
+  permission: "viewer" | "editor" | "admin";
+};
+
+type User = {
+  id: string;
+  tenant_id: string;
+  email?: string;
+  display_name: string;
+  role: "viewer" | "editor" | "admin";
+  status: "active" | "disabled";
+  must_change_password: boolean;
+  last_login_at?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type AuthSession = { user: User; expires_at: string };
+
+type Invitation = {
+  id: string;
+  tenant_id: string;
+  email: string;
+  display_name: string;
+  role: User["role"];
+  expires_at: string;
+  accepted_at?: string;
+  created_by: string;
+  created_at: string;
+  token?: string;
 };
 
 type SpacePermission = {
@@ -158,7 +183,7 @@ type ConversationDetail = ConversationSummary & {
   messages: ChatTurn[];
 };
 
-type Tab = "overview" | "chat" | "library" | "search";
+type Tab = "overview" | "chat" | "library" | "search" | "members";
 
 const DEMO_QUESTIONS = [
   "RAG 与模型微调有什么本质区别，应该如何选择？",
@@ -194,7 +219,10 @@ function persistedTurns(turns: ChatTurn[]) {
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiBase()}${path}`, init);
+  const response = await fetch(`${apiBase()}${path}`, {
+    ...init,
+    credentials: "include",
+  });
   if (!response.ok) {
     let message = `请求失败（${response.status}）`;
     try {
@@ -203,8 +231,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the HTTP status message when the body is not JSON.
     }
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      window.dispatchEvent(new Event("rag-auth-expired"));
+    }
     throw new Error(message);
   }
+  if (response.status === 204) return undefined as T;
   return response.json();
 }
 
@@ -270,6 +302,27 @@ function AnswerText({ text, sources, onSource }: { text: string; sources: Source
 }
 
 export default function Home() {
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [invitationToken, setInvitationToken] = useState("");
+  const [inviteDisplayName, setInviteDisplayName] = useState("");
+  const [invitePassword, setInvitePassword] = useState("");
+  const [members, setMembers] = useState<User[]>([]);
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteName, setInviteName] = useState("");
+  const [inviteRole, setInviteRole] = useState<User["role"]>("viewer");
+  const [createdInviteUrl, setCreatedInviteUrl] = useState("");
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordSubmitting, setPasswordSubmitting] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [health, setHealth] = useState<Health | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -360,8 +413,33 @@ export default function Home() {
     setSelectedSource(latestSources?.[0] || null);
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
+    void (async () => {
+      const token = new URLSearchParams(window.location.search).get("invite") || "";
+      if (token) setInvitationToken(token);
+      try {
+        setCurrentUser(await api<User>("/api/auth/me"));
+      } catch {
+        setCurrentUser(null);
+      } finally {
+        setAuthReady(true);
+      }
+    })();
+  }, []);
+  useEffect(() => {
+    const handleExpired = () => {
+      setCurrentUser(null);
+      setAuthError("登录会话已失效，请重新登录。");
+    };
+    window.addEventListener("rag-auth-expired", handleExpired);
+    return () => window.removeEventListener("rag-auth-expired", handleExpired);
+  }, []);
+  useEffect(() => {
+    if (!currentUser) return;
+    void refresh();
+  }, [currentUser, refresh]);
+  useEffect(() => {
+    if (!currentUser) return;
     void (async () => {
       try {
         const items = await refreshConversations();
@@ -386,7 +464,7 @@ export default function Home() {
         setHistoryReady(true);
       }
     })();
-  }, [openConversation, refreshConversations]);
+  }, [currentUser, openConversation, refreshConversations]);
   useEffect(() => {
     if (!historyReady) return;
     try {
@@ -526,6 +604,7 @@ export default function Home() {
   };
 
   const openPermissions = async (space: KnowledgeSpace) => {
+    await loadMembers();
     setPermissionSpace(space);
     setSpacePermissions([]);
     try {
@@ -715,6 +794,208 @@ export default function Home() {
     }
   };
 
+  const signIn = async (event: FormEvent) => {
+    event.preventDefault();
+    if (authSubmitting) return;
+    setAuthSubmitting(true);
+    setAuthError("");
+    try {
+      const session = await api<AuthSession>("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: loginEmail.trim(), password: loginPassword }),
+      });
+      setCurrentUser(session.user);
+      setLoginPassword("");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "登录失败");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const acceptInvite = async (event: FormEvent) => {
+    event.preventDefault();
+    if (authSubmitting) return;
+    setAuthSubmitting(true);
+    setAuthError("");
+    try {
+      const session = await api<AuthSession>("/api/auth/accept-invitation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: invitationToken,
+          display_name: inviteDisplayName.trim() || null,
+          password: invitePassword,
+        }),
+      });
+      window.history.replaceState({}, "", window.location.pathname);
+      setCurrentUser(session.user);
+      setInvitationToken("");
+      setInvitePassword("");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "激活账号失败");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await api<void>("/api/auth/logout", { method: "POST" });
+    } finally {
+      setCurrentUser(null);
+      setMembers([]);
+      setInvitations([]);
+      setDocuments([]);
+      setSpaces([]);
+      setTurns([]);
+      setConversations([]);
+      window.localStorage.removeItem(CHAT_STORAGE_KEY);
+    }
+  };
+
+  const loadMembers = useCallback(async () => {
+    if (currentUser?.role !== "admin") return;
+    try {
+      const [nextMembers, nextInvitations] = await Promise.all([
+        api<User[]>("/api/admin/users"),
+        api<Invitation[]>("/api/admin/invitations"),
+      ]);
+      setMembers(nextMembers);
+      setInvitations(nextInvitations);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "成员信息读取失败");
+    }
+  }, [currentUser?.role, notify]);
+
+  useEffect(() => {
+    if (tab === "members") void loadMembers();
+  }, [tab, loadMembers]);
+
+  const createMemberInvitation = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      const invitation = await api<Invitation>("/api/admin/invitations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          display_name: inviteName.trim(),
+          role: inviteRole,
+        }),
+      });
+      const url = `${window.location.origin}${window.location.pathname}?invite=${invitation.token}`;
+      setCreatedInviteUrl(url);
+      setInviteEmail("");
+      setInviteName("");
+      await loadMembers();
+      notify("邀请已创建，可复制链接发送给成员");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "邀请创建失败");
+    }
+  };
+
+  const updateMemberRole = async (member: User, role: User["role"]) => {
+    try {
+      await api<User>(`/api/admin/users/${member.id}/role`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      });
+      await loadMembers();
+      notify("成员角色已更新，该成员需要重新登录");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "角色更新失败");
+    }
+  };
+
+  const toggleMemberStatus = async (member: User) => {
+    const nextStatus = member.status === "active" ? "disabled" : "active";
+    try {
+      await api<User>(`/api/admin/users/${member.id}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      await loadMembers();
+      notify(nextStatus === "active" ? "成员账号已启用" : "成员账号已停用");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "账号状态更新失败");
+    }
+  };
+
+  const changePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    setPasswordError("");
+    if (newPassword !== confirmPassword) {
+      setPasswordError("两次输入的新密码不一致。");
+      return;
+    }
+    setPasswordSubmitting(true);
+    try {
+      const session = await api<AuthSession>("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      setCurrentUser(session.user);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordOpen(false);
+      notify("密码已更新，其他登录会话已失效");
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : "密码修改失败");
+    } finally {
+      setPasswordSubmitting(false);
+    }
+  };
+
+  if (!authReady) {
+    return <main className="auth-shell"><div className="auth-loading"><AppLogo /><span>正在验证企业身份…</span></div></main>;
+  }
+
+  if (!currentUser) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-intro">
+          <div className="auth-brand"><AppLogo /><span>Enterprise Knowledge Copilot</span></div>
+          <div className="eyebrow">SECURE ENTERPRISE KNOWLEDGE</div>
+          <h1>让企业研发知识<br />安全地流向每个团队</h1>
+          <p>统一检索技术规范、API 文档、故障记录与产品流程。所有回答均受知识域权限约束，并保留可审计引用。</p>
+          <div className="auth-features">
+            <span>知识域隔离</span><span>RBAC 权限</span><span>引用溯源</span><span>本地模型</span>
+          </div>
+        </section>
+        <section className="auth-panel">
+          <div className="auth-card">
+            <div className="eyebrow">{invitationToken ? "ACCEPT INVITATION" : "MEMBER SIGN IN"}</div>
+            <h2>{invitationToken ? "激活企业账号" : "登录知识工作台"}</h2>
+            <p>{invitationToken ? "设置姓名和密码，完成后即可进入已授权的知识域。" : "账号由企业管理员邀请创建，不开放公共注册。"}</p>
+            {invitationToken ? (
+              <form onSubmit={acceptInvite}>
+                <label>姓名<input value={inviteDisplayName} onChange={(event) => setInviteDisplayName(event.target.value)} placeholder="你的姓名" /></label>
+                <label>设置密码<input type="password" value={invitePassword} onChange={(event) => setInvitePassword(event.target.value)} placeholder="至少 10 位，包含字母和数字" autoComplete="new-password" /></label>
+                {authError && <div className="auth-error">{authError}</div>}
+                <button className="primary-button" type="submit" disabled={authSubmitting || invitePassword.length < 10}>{authSubmitting ? "正在激活…" : "激活并进入系统"}</button>
+                <button className="auth-link" type="button" onClick={() => { setInvitationToken(""); setAuthError(""); window.history.replaceState({}, "", window.location.pathname); }}>返回登录</button>
+              </form>
+            ) : (
+              <form onSubmit={signIn}>
+                <label>企业邮箱<input type="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="name@company.com" autoComplete="username" /></label>
+                <label>密码<input type="password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="输入密码" autoComplete="current-password" /></label>
+                {authError && <div className="auth-error">{authError}</div>}
+                <button className="primary-button" type="submit" disabled={authSubmitting || !loginEmail || !loginPassword}>{authSubmitting ? "正在登录…" : "安全登录"}</button>
+              </form>
+            )}
+            <div className="auth-note">HttpOnly 会话 · 12 小时有效 · 连续失败自动限流</div>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -733,6 +1014,12 @@ export default function Home() {
           <span>{health?.llm_configured ? health.llm_model : health ? "原文摘录模式" : "正在检查服务"}</span>
           {!health && <button className="status-retry" onClick={() => void refresh()}>重试</button>}
         </div>
+        <div className="account-menu">
+          <span className="account-avatar">{currentUser.display_name.slice(0, 1).toUpperCase()}</span>
+          <span className="account-copy"><strong>{currentUser.display_name}</strong><small>{currentUser.role}</small></span>
+          <button onClick={() => setPasswordOpen(true)}>改密</button>
+          <button onClick={() => void signOut()}>退出</button>
+        </div>
       </header>
 
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
@@ -749,6 +1036,9 @@ export default function Home() {
           <button className={tab === "search" ? "active" : ""} onClick={() => { setTab("search"); setSidebarOpen(false); }}>
             <Icon>⌕</Icon><span>检索实验</span>
           </button>
+          {currentUser.role === "admin" && <button className={tab === "members" ? "active" : ""} onClick={() => { setTab("members"); setSidebarOpen(false); }}>
+            <Icon>◎</Icon><span>成员与权限</span><b>{members.length || ""}</b>
+          </button>}
         </nav>
         <div className="sidebar-summary">
           <div className="eyebrow">ENTERPRISE KNOWLEDGE</div>
@@ -798,20 +1088,20 @@ export default function Home() {
                         <p>{space.description || "企业研发知识与可审计文档集合"}</p>
                         <div className="space-counts"><strong>{space.document_count}</strong><span>份文档</span><strong>{space.chunk_count}</strong><span>个切块</span></div>
                       </button>
-                      {space.permission === "admin" && <button className="space-permission-button" onClick={() => void openPermissions(space)}>管理权限</button>}
+                      {space.permission === "admin" && currentUser.role === "admin" && <button className="space-permission-button" onClick={() => void openPermissions(space)}>管理权限</button>}
                     </article>
                   ))}
                 </div>
               </section>
 
-              <form className="create-space-card" onSubmit={createKnowledgeSpace}>
+              {currentUser.role !== "viewer" ? <form className="create-space-card" onSubmit={createKnowledgeSpace}>
                 <div className="eyebrow">NEW SPACE</div>
                 <h2>创建知识域</h2>
                 <p>将不同团队或业务资料隔离管理，问答时只检索授权且相关的知识集合。</p>
                 <label>知识域名称<input value={newSpaceName} onChange={(event) => setNewSpaceName(event.target.value)} placeholder="例如：backend-docs" maxLength={80} /></label>
                 <label>用途说明<textarea value={newSpaceDescription} onChange={(event) => setNewSpaceDescription(event.target.value)} placeholder="后端接口规范、部署手册与故障处理记录" rows={3} maxLength={500} /></label>
                 <button className="primary-button" type="submit" disabled={!newSpaceName.trim() || creatingSpace}>{creatingSpace ? "正在创建…" : "创建企业知识域"}</button>
-              </form>
+              </form> : <div className="create-space-card read-only-card"><div className="eyebrow">READ ONLY</div><h2>只读访问</h2><p>你可以检索和阅读已授权知识域。如需上传文档或创建知识域，请联系管理员调整角色。</p></div>}
             </div>
           </div>
         )}
@@ -1015,9 +1305,9 @@ export default function Home() {
           <div className="page-content">
             <div className="section-head">
               <div><div className="eyebrow">ENTERPRISE KNOWLEDGE BASE</div><h1>知识域与文档</h1><p>按企业业务边界组织资料，并保留版本、作者、更新时间和标签，让回答来源可审计。</p></div>
-              <button className="secondary-button" onClick={loadDemo} disabled={uploading}><Icon>✦</Icon>载入演示文档</button>
+              {currentUser.role !== "viewer" && <button className="secondary-button" onClick={loadDemo} disabled={uploading}><Icon>✦</Icon>载入演示文档</button>}
             </div>
-            <div className="document-metadata-form">
+            {currentUser.role !== "viewer" && <><div className="document-metadata-form">
               <label>所属知识域
                 <select value={uploadSpaceId} onChange={(event) => setUploadSpaceId(event.target.value)}>
                   {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
@@ -1039,7 +1329,7 @@ export default function Home() {
               <div><strong>{uploading ? "正在解析、切块并建立索引…" : "拖放文档到这里"}</strong><span>PDF · Word · Markdown · TXT，单文件最大 30 MB</span></div>
               <button className="primary-button" onClick={() => fileInput.current?.click()} disabled={uploading}>{uploading ? "处理中" : "选择文件"}</button>
               {uploading && <div className="upload-progress"><i /></div>}
-            </div>
+            </div></>}
 
             <div className="library-toolbar">
               <h2>已索引文档 <span>{visibleDocuments.length}</span></h2>
@@ -1075,7 +1365,7 @@ export default function Home() {
                       </div>
                       <span className="inspect-label">检查切块 →</span>
                     </button>
-                    <button className="delete-button" onClick={() => void deleteDocument(document)} aria-label={`删除 ${document.name}`}>×</button>
+                    {document.permission !== "viewer" && <button className="delete-button" onClick={() => void deleteDocument(document)} aria-label={`删除 ${document.name}`}>×</button>}
                   </article>
                 ))}
               </div>
@@ -1126,17 +1416,64 @@ export default function Home() {
             )}
           </div>
         )}
+
+        {tab === "members" && currentUser.role === "admin" && (
+          <div className="page-content members-page">
+            <div className="section-head">
+              <div><div className="eyebrow">IDENTITY & ACCESS</div><h1>成员与权限</h1><p>通过邀请制账号、企业角色和知识域授权控制数据访问范围。</p></div>
+              <span className="method-badge">{members.filter((member) => member.status === "active").length} 位有效成员</span>
+            </div>
+
+            <div className="members-grid">
+              <section className="member-list-card">
+                <div className="overview-title"><div><div className="eyebrow">TEAM MEMBERS</div><h2>企业成员</h2></div><span>{members.length} 人</span></div>
+                <div className="member-table">
+                  {members.map((member) => (
+                    <article key={member.id} className={member.status === "disabled" ? "disabled" : ""}>
+                      <span className="account-avatar">{member.display_name.slice(0, 1).toUpperCase()}</span>
+                      <div className="member-identity"><strong>{member.display_name}{member.id === currentUser.id ? "（当前账号）" : ""}</strong><span>{member.email || member.id}</span></div>
+                      <select value={member.role} onChange={(event) => void updateMemberRole(member, event.target.value as User["role"])} disabled={member.id === currentUser.id} aria-label={`${member.display_name}的角色`}>
+                        <option value="viewer">viewer · 只读</option>
+                        <option value="editor">editor · 编辑</option>
+                        <option value="admin">admin · 管理</option>
+                      </select>
+                      <button className={member.status === "active" ? "member-disable" : "member-enable"} onClick={() => void toggleMemberStatus(member)} disabled={member.id === currentUser.id}>{member.status === "active" ? "停用" : "启用"}</button>
+                    </article>
+                  ))}
+                  {!members.length && <p className="permission-empty">正在读取企业成员…</p>}
+                </div>
+              </section>
+
+              <section className="invite-card">
+                <div className="eyebrow">INVITE MEMBER</div>
+                <h2>邀请新成员</h2>
+                <p>生成一次性邀请链接。成员设置密码后自动加入当前企业，并按角色获得基础权限。</p>
+                <form onSubmit={createMemberInvitation}>
+                  <label>姓名<input value={inviteName} onChange={(event) => setInviteName(event.target.value)} placeholder="例如：张晨" required /></label>
+                  <label>邮箱<input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="name@company.com" required /></label>
+                  <label>企业角色<select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as User["role"])}><option value="viewer">viewer · 查看授权知识</option><option value="editor">editor · 上传和更新</option><option value="admin">admin · 管理成员与权限</option></select></label>
+                  <button className="primary-button" type="submit">生成邀请链接</button>
+                </form>
+                {createdInviteUrl && <div className="invite-result"><span>邀请链接（72 小时有效）</span><code>{createdInviteUrl}</code><button onClick={() => { void navigator.clipboard.writeText(createdInviteUrl); notify("邀请链接已复制"); }}>复制链接</button></div>}
+                <div className="invitation-history">
+                  <strong>最近邀请</strong>
+                  {invitations.slice(0, 5).map((invitation) => <span key={invitation.id}>{invitation.email}<b>{invitation.accepted_at ? "已加入" : "待接受"}</b></span>)}
+                </div>
+              </section>
+            </div>
+          </div>
+        )}
       </section>
 
       {permissionSpace && (
         <div className="drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) setPermissionSpace(null); }}>
           <aside className="permission-drawer" aria-label="知识域权限管理">
             <div className="drawer-head">
-              <div><div className="eyebrow">SPACE RBAC</div><h2>{permissionSpace.name}</h2><p>按用户 ID 授予查看、上传或管理权限。</p></div>
+              <div><div className="eyebrow">SPACE RBAC</div><h2>{permissionSpace.name}</h2><p>从企业成员中选择账号，授予查看、上传或管理权限。</p></div>
               <button onClick={() => setPermissionSpace(null)} aria-label="关闭">×</button>
             </div>
             <form className="permission-form" onSubmit={grantSpacePermission}>
-              <label>用户 ID<input value={permissionSubject} onChange={(event) => setPermissionSubject(event.target.value)} placeholder="member-02" /></label>
+              <label>企业成员<select value={permissionSubject} onChange={(event) => setPermissionSubject(event.target.value)}><option value="">请选择成员</option>{members.map((member) => <option key={member.id} value={member.id}>{member.display_name} · {member.email}</option>)}</select></label>
               <label>权限级别<select value={permissionLevel} onChange={(event) => setPermissionLevel(event.target.value as SpacePermission["permission"])}><option value="viewer">viewer · 查看</option><option value="editor">editor · 上传更新</option><option value="admin">admin · 权限管理</option></select></label>
               <button className="primary-button" type="submit" disabled={!permissionSubject.trim()}>授予权限</button>
             </form>
@@ -1172,6 +1509,28 @@ export default function Home() {
               ))}
             </div>
           </aside>
+        </div>
+      )}
+
+      {(passwordOpen || currentUser.must_change_password) && (
+        <div className="password-backdrop" onMouseDown={(event) => {
+          if (event.currentTarget === event.target && !currentUser.must_change_password) setPasswordOpen(false);
+        }}>
+          <section className="password-dialog" role="dialog" aria-modal="true" aria-label="修改密码">
+            <div className="eyebrow">ACCOUNT SECURITY</div>
+            <h2>{currentUser.must_change_password ? "首次登录，请修改密码" : "修改登录密码"}</h2>
+            <p>修改成功后会撤销该账号的其他登录会话，仅保留当前设备。</p>
+            <form onSubmit={changePassword}>
+              <label>当前密码<input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" required /></label>
+              <label>新密码<input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="至少 10 位，包含字母和数字" autoComplete="new-password" required /></label>
+              <label>确认新密码<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" required /></label>
+              {passwordError && <div className="auth-error">{passwordError}</div>}
+              <div className="password-actions">
+                {!currentUser.must_change_password && <button type="button" className="ghost-button" onClick={() => setPasswordOpen(false)}>取消</button>}
+                <button type="submit" className="primary-button" disabled={passwordSubmitting || newPassword.length < 10}>{passwordSubmitting ? "正在更新…" : "确认修改"}</button>
+              </div>
+            </form>
+          </section>
         </div>
       )}
 

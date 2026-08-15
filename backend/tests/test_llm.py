@@ -96,6 +96,42 @@ def test_sanitize_citations_discards_lines_pointing_past_returned_sources():
     assert "[3]" not in sanitized
 
 
+def test_sanitize_citations_keeps_structural_headings_with_supported_lines():
+    answer = (
+        "### 排查顺序\n"
+        "1. 检查刷新请求 [1]\n"
+        "没有引用的推测\n\n"
+        "**解决方案**\n"
+        "1. 增加单飞机制 [2]"
+    )
+
+    sanitized = _sanitize_citations(answer, [_hit(0), _hit(1)])
+
+    assert "### 排查顺序" in sanitized
+    assert "**解决方案**" in sanitized
+    assert "没有引用的推测" not in sanitized
+    assert "检查刷新请求 [1]" in sanitized
+    assert "增加单飞机制 [2]" in sanitized
+
+
+def test_sanitize_citations_drops_dangling_numbered_label():
+    answer = "### 验证与回滚\n1. 验证请求恢复 [1]\n2. **回滚步骤**："
+
+    sanitized = _sanitize_citations(answer, [_hit(0)])
+
+    assert "### 验证与回滚" in sanitized
+    assert "验证请求恢复 [1]" in sanitized
+    assert "回滚步骤" not in sanitized
+
+
+def test_sanitize_citations_drops_trailing_empty_heading():
+    answer = "### 解决方案\n执行明确修复 [1]\n\n**继续实施所需信息：**"
+
+    sanitized = _sanitize_citations(answer, [_hit(0)])
+
+    assert sanitized == "### 解决方案\n执行明确修复 [1]"
+
+
 def test_sanitize_citations_falls_back_to_extract_when_model_has_no_valid_citation():
     sanitized = _sanitize_citations("模型给出了没有引用的回答。", [_hit(0)])
 

@@ -147,6 +147,132 @@ class RAGService:
         )
         return f"{row['content']}\n\n以上步骤来自匹配的专项实战指南。[1]", [source]
 
+    def _expand_procedure_hits(
+        self,
+        hits: list[SearchHit],
+        owner_id: str,
+        limit: int = 5,
+    ) -> list[SearchHit]:
+        """Complete a procedural answer with explicit sections from its primary document."""
+        if not hits:
+            return []
+        primary = hits[0]
+        rows = self.db.list_chunks(primary.document_id, owner_id)
+        selected: list[SearchHit] = [primary]
+        selected_ids = {primary.chunk_id}
+        phase_markers = [
+            ("现象", "影响", "症状"),
+            ("原因", "根因"),
+            ("修复", "解决", "处理", "实施", "执行"),
+            ("验证", "验收", "测试"),
+            ("回滚", "风险", "恢复"),
+        ]
+        for markers in phase_markers:
+            row = next(
+                (
+                    item
+                    for item in rows
+                    if item["id"] not in selected_ids
+                    and any(marker in (item.get("heading") or "") for marker in markers)
+                ),
+                None,
+            )
+            if not row:
+                continue
+            selected.append(
+                SearchHit(
+                    chunk_id=row["id"],
+                    document_id=primary.document_id,
+                    document_name=primary.document_name,
+                    chunk_index=row["chunk_index"],
+                    heading=row.get("heading"),
+                    page_start=row.get("page_start"),
+                    page_end=row.get("page_end"),
+                    content=row["content"],
+                    score=max(0.0, primary.score - len(selected) * 0.01),
+                    semantic_score=primary.semantic_score,
+                    keyword_score=primary.keyword_score,
+                    rerank_score=primary.rerank_score,
+                    space_id=primary.space_id,
+                    space_name=primary.space_name,
+                    document_version=primary.document_version,
+                    author=primary.author,
+                    source_updated_at=primary.source_updated_at,
+                    lifecycle_status=primary.lifecycle_status,
+                )
+            )
+            selected_ids.add(row["id"])
+            if len(selected) >= limit:
+                return selected
+
+        for hit in hits[1:]:
+            if hit.chunk_id in selected_ids:
+                continue
+            selected.append(hit)
+            selected_ids.add(hit.chunk_id)
+            if len(selected) >= limit:
+                break
+        return selected
+
+    @staticmethod
+    def _structured_incident_answer(
+        hits: list[SearchHit],
+    ) -> tuple[str, list[SearchHit]] | None:
+        """Build an auditable answer when an incident document has explicit sections."""
+        phase_markers = {
+            "现象判断": ("现象", "影响", "症状"),
+            "可能原因": ("原因", "根因"),
+            "解决方案": ("修复", "解决", "处理"),
+            "验证": ("验证", "验收", "测试"),
+            "回滚": ("回滚", "恢复"),
+        }
+        matched: dict[str, SearchHit] = {}
+        for label, markers in phase_markers.items():
+            hit = next(
+                (
+                    item
+                    for item in hits
+                    if any(marker in (item.heading or "") for marker in markers)
+                ),
+                None,
+            )
+            if hit:
+                matched[label] = hit
+        if not all(label in matched for label in ("可能原因", "解决方案", "验证")):
+            return None
+
+        ordered_hits: list[SearchHit] = []
+        for label in phase_markers:
+            hit = matched.get(label)
+            if hit and hit.chunk_id not in {item.chunk_id for item in ordered_hits}:
+                ordered_hits.append(hit)
+        citation_by_chunk = {
+            hit.chunk_id: index for index, hit in enumerate(ordered_hits, start=1)
+        }
+
+        def cited_content(hit: SearchHit) -> str:
+            citation = citation_by_chunk[hit.chunk_id]
+            lines = []
+            for line in hit.content.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.lstrip("# ") == (hit.heading or "").strip():
+                    continue
+                normalized = re.sub(r"(?<=\S)(?=\d+\.\s)", "\n", stripped)
+                normalized = normalized.replace("关联文档：", "\n关联文档：")
+                for part in normalized.splitlines():
+                    if part.strip():
+                        lines.append(f"{part.strip()} [{citation}]")
+            return "\n".join(lines)
+
+        sections: list[str] = []
+        for label in ("现象判断", "可能原因", "解决方案", "验证", "回滚"):
+            hit = matched.get(label)
+            if hit:
+                sections.append(f"### {label}\n{cited_content(hit)}")
+            elif label == "回滚":
+                sections.append("### 回滚\n当前检索证据未提供独立回滚步骤。")
+        return "\n\n".join(sections), ordered_hits
+
     @staticmethod
     def _fine_tuning_quickstart_answer() -> str:
         return """可以按下面的最小闭环直接执行：
@@ -172,6 +298,12 @@ class RAGService:
         tags = values.get("tags", current.get("tags", []))
         if not isinstance(tags, list):
             tags = []
+        allowed_users = values.get("allowed_users", current.get("allowed_users", []))
+        allowed_groups = values.get("allowed_groups", current.get("allowed_groups", []))
+        if not isinstance(allowed_users, list):
+            allowed_users = []
+        if not isinstance(allowed_groups, list):
+            allowed_groups = []
         return {
             "space_id": values.get("space_id") or current.get("space_id") or default_space["id"],
             "document_version": values.get("document_version", current.get("document_version")),
@@ -183,6 +315,21 @@ class RAGService:
             ),
             "lifecycle_status": values.get(
                 "lifecycle_status", current.get("lifecycle_status", "active")
+            ),
+            "document_type": values.get(
+                "document_type", current.get("document_type", "general")
+            ),
+            "service_name": values.get("service_name", current.get("service_name")),
+            "access_level": values.get(
+                "access_level", current.get("access_level", "tenant")
+            ),
+            "allowed_users_json": json.dumps(
+                list(dict.fromkeys(str(item).strip() for item in allowed_users if str(item).strip()))[:100],
+                ensure_ascii=False,
+            ),
+            "allowed_groups_json": json.dumps(
+                list(dict.fromkeys(str(item).strip() for item in allowed_groups if str(item).strip()))[:100],
+                ensure_ascii=False,
             ),
         }
 
@@ -582,6 +729,12 @@ class RAGService:
                     "extractive-demo",
                     plan,
                 )
+        if procedure_question and not fine_tuning_question:
+            hits = self._expand_procedure_hits(hits, owner_id)
+            incident_answer = self._structured_incident_answer(hits)
+            if incident_answer:
+                answer, incident_hits = incident_answer
+                return answer, incident_hits, True, "extractive-demo", plan
         if procedure_question:
             runbook = self._runbook_quick_answer(hits, owner_id)
             if runbook:
@@ -636,9 +789,11 @@ class RAGService:
                 generation_question = (
                     f"{question}\n\n这是操作型问题。请按准备、执行、验证、上线/回滚给出"
                     "可执行步骤；优先写命令、参数、输入输出和验收标准，不要只解释概念。"
-                    "信息不足时在结尾列出继续实施所需信息。最多 480 个汉字。"
+                    "信息不足时在结尾列出继续实施所需信息。总计不超过 360 个汉字，"
+                    "每个部分最多 3 条；必须完整写到验证与回滚。知识库没有回滚证据时"
+                    "直接说明，不得停在标题、编号或冒号后。"
                 )
-                max_tokens = 440
+                max_tokens = 520
         elif named_entities:
             # 多实体职责题每份文档保留一条证据即可；缩短传给本地小模型的
             # 上下文，但保持返回来源的编号与生成时完全一致。

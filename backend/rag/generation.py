@@ -34,7 +34,8 @@ TECHNICAL_SYSTEM_PROMPT = """你是企业研发知识助手，只能依据给定
 
 TROUBLESHOOTING_SYSTEM_PROMPT = """你是企业故障排查助手，只能依据给定证据回答。
 按“现象判断—可能原因—排查顺序—解决方案—验证与回滚”组织；区分已由证据确认的原因与仍需验证的假设。
-不得把未经验证的推测写成结论。每个正文段落或列表项末尾必须引用 [n]，证据不足时明确说明。"""
+不得把未经验证的推测写成结论。解决方案只能来自证据明确给出的修复措施，不能把“缺少、失败、错误、无互斥”等故障原因改写成建议；
+证据没有说明解决或回滚方法时，直接写“知识库未说明”。每个正文段落或列表项末尾必须引用 [n]，证据不足时明确说明。"""
 
 PROCESS_SYSTEM_PROMPT = """你是企业流程知识助手，只能依据给定证据回答。
 按“适用条件—流程步骤—负责人或参与角色—注意事项—完成标准”组织；文档未给出负责人或时限时必须明确写出“知识库未说明”。
@@ -174,16 +175,30 @@ def _sanitize_citations(answer: str, hits: list[SearchHit]) -> str:
         return answer.strip()
 
     citation_pattern = re.compile(r"\[(\d+)\]")
+    heading_pattern = re.compile(
+        r"^(?:#{1,6}\s+\S.+|\*\*[^*\[\]]{1,40}\*\*[：:]?)$"
+    )
     valid_lines: list[str] = []
+    has_supported_content = False
     for line in answer.splitlines():
         stripped = line.strip()
         if not stripped:
+            if valid_lines and valid_lines[-1]:
+                valid_lines.append("")
             continue
         citations = [int(value) for value in citation_pattern.findall(stripped)]
         if citations and all(1 <= value <= len(hits) for value in citations):
             valid_lines.append(stripped)
+            has_supported_content = True
+        elif heading_pattern.fullmatch(stripped):
+            # 章节标题只组织已有证据，不表达新的事实；保留后可避免清洗后列表编号失去语义。
+            valid_lines.append(stripped)
 
-    if valid_lines:
+    if has_supported_content:
+        while valid_lines and (
+            not valid_lines[-1] or heading_pattern.fullmatch(valid_lines[-1])
+        ):
+            valid_lines.pop()
         return "\n".join(valid_lines)
 
     excerpt = re.sub(r"\s+", " ", hits[0].content).strip()
@@ -246,7 +261,7 @@ def answer_question(
                 json={
                     "model": settings.llm_model,
                     "messages": messages,
-                    "temperature": 0.1,
+                    "temperature": 0.0,
                     "max_tokens": output_limit,
                 },
                 timeout=180,
