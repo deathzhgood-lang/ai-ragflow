@@ -283,3 +283,50 @@ def test_generic_runbook_uses_quick_checklist_without_llm(tmp_path, monkeypatch)
     assert len(hits) == 1
     assert "健康检查" in answer
     assert "[1]" in answer
+
+
+def test_procedure_expansion_adds_fix_and_validation_sections(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MODEL_CACHE_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("EMBEDDING_BACKEND", "hash")
+    monkeypatch.setenv("RERANKER_ENABLED", "false")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    service = RAGService(get_settings())
+    document, _duplicate = service.ingest(
+        "登录故障.md",
+        (
+            "# 登录故障\n"
+            "## 根因\n多个标签页并发刷新。\n"
+            "## 修复\n使用 BroadcastChannel 协调刷新。\n"
+            "## 验证\n运行 500 轮并发测试。\n"
+            "## 回滚\n恢复上一稳定版本。\n"
+        ).encode("utf-8"),
+    )
+    chunks = service.db.list_chunks(document["id"], "local-demo")
+    root_cause = next(row for row in chunks if row["heading"] == "根因")
+    primary = SearchHit(
+        chunk_id=root_cause["id"],
+        document_id=document["id"],
+        document_name=document["name"],
+        chunk_index=root_cause["chunk_index"],
+        heading=root_cause["heading"],
+        page_start=None,
+        page_end=None,
+        content=root_cause["content"],
+        score=0.95,
+        semantic_score=0.9,
+        keyword_score=1.0,
+    )
+
+    expanded = service._expand_procedure_hits([primary], "local-demo")
+
+    assert [hit.heading for hit in expanded] == ["根因", "修复", "验证", "回滚"]
+
+    result = service._structured_incident_answer(expanded)
+    assert result is not None
+    answer, sources = result
+    assert [hit.heading for hit in sources] == ["根因", "修复", "验证", "回滚"]
+    assert "多个标签页并发刷新。 [1]" in answer
+    assert "使用 BroadcastChannel 协调刷新。 [2]" in answer
+    assert "运行 500 轮并发测试。 [3]" in answer
+    assert "恢复上一稳定版本。 [4]" in answer

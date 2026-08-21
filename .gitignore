@@ -22,6 +22,7 @@
 # misc
 .DS_Store
 *.pem
+*.zip
 
 # debug
 npm-debug.log*
@@ -63,6 +64,16 @@ cert.pem
 *.sqlite3-wal
 /backend/evaluation/results/*
 !/backend/evaluation/results/.gitkeep
+
+# Local career preparation and internal writing artifacts.
+# Keep these files on the development machine, not in the public portfolio repository.
+/career/
+/AI Expert RAG v3.0 简历项目描述.md
+/AI Expert RAG v3.0 面试知识手册.md
+/Enterprise Knowledge Copilot 面试手册.md
+/Enterprise Knowledge Copilot 产品与架构升级方案.md
+/RAG知识问答系统项目报告.md
+/企业业务知识库录入与验证报告.md
 
 # Local or organization-like demonstration documents stay out of public repos.
 /sample_docs/星海科技员工手册.md

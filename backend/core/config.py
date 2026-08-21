@@ -65,6 +65,19 @@ class Settings:
     background_workers: int
     auth_enabled: bool
     api_keys_json: str
+    auth_cookie_name: str
+    auth_session_hours: int
+    auth_invitation_hours: int
+    knowledge_api_host: str
+    knowledge_api_port: int
+    knowledge_service_token: str
+    knowledge_service_tenant_id: str
+    knowledge_request_timeout_seconds: float
+    knowledge_max_top_k: int
+    knowledge_default_top_k: int
+    knowledge_rate_limit_per_minute: int
+    knowledge_retrieval_version: str
+    knowledge_log_level: str
     log_level: str
     log_dir: Path
     metrics_enabled: bool
@@ -150,6 +163,25 @@ def get_settings() -> Settings:
         background_workers=max(1, min(4, int(os.getenv("BACKGROUND_WORKERS", "1")))),
         auth_enabled=_as_bool(os.getenv("AUTH_ENABLED"), False),
         api_keys_json=os.getenv("RAG_API_KEYS", "{}").strip() or "{}",
+        auth_cookie_name=os.getenv("AUTH_COOKIE_NAME", "rag_session").strip() or "rag_session",
+        auth_session_hours=max(1, min(168, int(os.getenv("AUTH_SESSION_HOURS", "12")))),
+        auth_invitation_hours=max(1, min(168, int(os.getenv("AUTH_INVITATION_HOURS", "72")))),
+        knowledge_api_host=os.getenv("KNOWLEDGE_API_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        knowledge_api_port=max(1, min(65535, int(os.getenv("KNOWLEDGE_API_PORT", "8100")))),
+        knowledge_service_token=os.getenv("KNOWLEDGE_SERVICE_TOKEN", "").strip(),
+        knowledge_service_tenant_id=os.getenv("KNOWLEDGE_SERVICE_TENANT_ID", "").strip(),
+        knowledge_request_timeout_seconds=max(
+            0.1, min(120.0, float(os.getenv("KNOWLEDGE_REQUEST_TIMEOUT_SECONDS", "30")))
+        ),
+        knowledge_max_top_k=max(1, min(20, int(os.getenv("KNOWLEDGE_MAX_TOP_K", "20")))),
+        knowledge_default_top_k=max(1, min(20, int(os.getenv("KNOWLEDGE_DEFAULT_TOP_K", "5")))),
+        knowledge_rate_limit_per_minute=max(
+            1, int(os.getenv("KNOWLEDGE_RATE_LIMIT_PER_MINUTE", "120"))
+        ),
+        knowledge_retrieval_version=os.getenv(
+            "KNOWLEDGE_RETRIEVAL_VERSION", "2026-08-13"
+        ).strip() or "2026-08-13",
+        knowledge_log_level=os.getenv("KNOWLEDGE_LOG_LEVEL", os.getenv("LOG_LEVEL", "INFO")).upper(),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         log_dir=Path(os.getenv("RAG_LOG_DIR", str(data_dir / "logs"))).expanduser(),
         metrics_enabled=_as_bool(os.getenv("METRICS_ENABLED"), True),

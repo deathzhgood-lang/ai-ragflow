@@ -27,9 +27,12 @@ class AuthManager:
         self,
         settings: Settings,
         ensure_user: Callable[[str, str, str, str | None], None] | None = None,
+        resolve_session: Callable[[str], dict | None] | None = None,
     ):
         self.enabled = settings.auth_enabled
         self._ensure_user = ensure_user
+        self._resolve_session = resolve_session
+        self.cookie_name = getattr(settings, "auth_cookie_name", "rag_session")
         self._keys: list[tuple[str, Principal]] = []
         if self.enabled:
             try:
@@ -82,6 +85,37 @@ class AuthManager:
                         principal.tenant_id,
                     )
                 request.state.principal = principal
+                return principal
+            session_token = request.cookies.get(self.cookie_name, "")
+            if session_token:
+                session = self._resolve_session(session_token) if self._resolve_session else None
+                if session is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="登录会话已失效，请重新登录。",
+                    )
+                principal = Principal(
+                    user_id=session["user_id"],
+                    tenant_id=session["tenant_id"],
+                    name=session["display_name"],
+                    role=session["role"],
+                )
+                if ROLE_LEVEL[principal.role] < ROLE_LEVEL[minimum_role]:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="当前角色无权执行此操作",
+                    )
+                if session.get("must_change_password") and request.url.path not in {
+                    "/api/auth/me",
+                    "/api/auth/change-password",
+                    "/api/auth/logout",
+                }:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="首次登录需要先修改密码。",
+                    )
+                request.state.principal = principal
+                request.state.auth_session = session
                 return principal
             supplied = request.headers.get("X-API-Key", "")
             authorization = request.headers.get("Authorization", "")

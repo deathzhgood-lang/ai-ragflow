@@ -27,8 +27,7 @@ test("server-renders the enterprise knowledge copilot", async () => {
   assert.match(html, /application\/ld\+json/);
   assert.match(html, /WebApplication/);
   assert.match(html, /企业研发知识智能助手/);
-  assert.match(html, /让研发知识可检索、可追溯、可复用/);
-  assert.match(html, /企业知识中心/);
+  assert.match(html, /正在验证企业身份/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
 });
 
@@ -57,6 +56,10 @@ test("starter preview is fully removed", async () => {
     readFile(new URL("package.json", root), "utf8"),
   ]);
   assert.match(page, /Enterprise Knowledge Copilot/);
+  assert.match(page, /让研发知识可检索、可追溯、可复用/);
+  assert.match(page, /企业知识中心/);
+  assert.match(page, /\/api\/auth\/login/);
+  assert.match(page, /\/api\/admin\/invitations/);
   assert.match(page, /RAG 与模型微调有什么本质区别/);
   assert.match(page, /\/api\/documents/);
   assert.match(page, /\/api\/chat/);

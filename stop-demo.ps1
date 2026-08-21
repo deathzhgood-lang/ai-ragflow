@@ -52,4 +52,11 @@ function Stop-DemoService {
 
 Stop-DemoService -Name "frontend" -Port 3000 -ExpectedProcessNames @("node")
 Stop-DemoService -Name "backend" -Port 8000 -ExpectedProcessNames @("python")
+$serviceListenerProcessId = Get-ListeningProcessId -Port 8100
+if ($serviceListenerProcessId) {
+    $serviceListener = Get-Process -Id $serviceListenerProcessId -ErrorAction SilentlyContinue
+    if ($serviceListener -and $serviceListener.ProcessName -eq "python") {
+        & $Taskkill /PID $serviceListenerProcessId /T /F | Out-Null
+    }
+}
 Stop-DemoService -Name "llama" -Port 8081 -ExpectedProcessNames @("llama-server")

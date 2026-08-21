@@ -21,7 +21,11 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
-        for field in ("request_id", "method", "path", "status_code", "elapsed_ms", "actor"):
+        for field in (
+            "request_id", "method", "path", "status_code", "elapsed_ms", "actor",
+            "query_id", "tenant_hash", "top_k", "evidence_count", "retrieval_ms", "reranker_ms",
+            "retrieval_version", "error_code",
+        ):
             value = getattr(record, field, None)
             if value is not None:
                 payload[field] = value
@@ -101,7 +105,7 @@ def install_observability(app, collector: MetricsCollector, logger: logging.Logg
         try:
             response = await call_next(request)
             status_code = response.status_code
-            response.headers["X-Request-ID"] = request_id
+            response.headers["X-Request-ID"] = getattr(request.state, "request_id", request_id)
             return response
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
@@ -110,7 +114,7 @@ def install_observability(app, collector: MetricsCollector, logger: logging.Logg
             logger.info(
                 "request_completed",
                 extra={
-                    "request_id": request_id,
+                    "request_id": getattr(request.state, "request_id", request_id),
                     "method": request.method,
                     "path": request.url.path,
                     "status_code": status_code,

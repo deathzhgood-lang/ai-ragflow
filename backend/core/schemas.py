@@ -163,10 +163,65 @@ class ChatResponse(BaseModel):
 class UserView(BaseModel):
     id: str
     tenant_id: str
+    email: str | None = None
     display_name: str
     role: Literal["viewer", "editor", "admin"]
+    status: Literal["active", "disabled"] = "active"
+    must_change_password: bool = False
+    last_login_at: str | None = None
     created_at: str
     updated_at: str
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AuthSessionView(BaseModel):
+    user: UserView
+    expires_at: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class InvitationCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(min_length=1, max_length=80)
+    role: Literal["viewer", "editor", "admin"] = "viewer"
+
+
+class InvitationAccept(BaseModel):
+    token: str = Field(min_length=20, max_length=256)
+    password: str = Field(min_length=10, max_length=128)
+    display_name: str | None = Field(default=None, max_length=80)
+
+
+class InvitationView(BaseModel):
+    id: str
+    tenant_id: str
+    email: str
+    display_name: str
+    role: Literal["viewer", "editor", "admin"]
+    expires_at: str
+    accepted_at: str | None = None
+    created_by: str
+    created_at: str
+
+
+class InvitationCreated(InvitationView):
+    token: str
+
+
+class UserRoleUpdate(BaseModel):
+    role: Literal["viewer", "editor", "admin"]
+
+
+class UserStatusUpdate(BaseModel):
+    status: Literal["active", "disabled"]
 
 
 class ConversationCreate(BaseModel):

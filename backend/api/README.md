@@ -177,7 +177,39 @@ DELETE /api/conversations/{conversation_id}
 
 ## 鉴权
 
-当前演示配置默认关闭鉴权。开启`AUTH_ENABLED=true`后，接口使用以下任一请求头：
+### 浏览器企业账号
+
+浏览器首先登录，后续同源请求自动携带 HttpOnly 会话 Cookie：
+
+```http
+POST /api/auth/login
+Content-Type: application/json
+
+{"email":"admin@company.local","password":"your-password"}
+```
+
+相关接口：
+
+```http
+POST /api/auth/login
+POST /api/auth/refresh
+POST /api/auth/logout
+GET  /api/auth/me
+POST /api/auth/change-password
+POST /api/auth/accept-invitation
+
+GET   /api/admin/users
+GET   /api/admin/invitations
+POST  /api/admin/invitations
+PATCH /api/admin/users/{user_id}/role
+PATCH /api/admin/users/{user_id}/status
+```
+
+不提供公开注册接口。管理员创建邀请后，把返回的 token 组成 `/?invite={token}` 链接发给成员；邀请 72 小时内仅能使用一次。登录失败达到阈值会临时限流，停用账号会立即撤销全部会话。
+
+### 服务端 API Key
+
+索引脚本、模型预热或受信任系统集成可使用以下任一请求头：
 
 ```http
 X-API-Key: your-key
@@ -189,7 +221,7 @@ X-API-Key: your-key
 Authorization: Bearer your-key
 ```
 
-建议为每个用户配置独立且稳定的身份：
+API Key 身份仍可配置独立租户和角色，但不应下发到浏览器：
 
 ```dotenv
 AUTH_ENABLED=true
@@ -209,7 +241,7 @@ X-Request-ID
 | 状态码 | 含义 |
 |---:|---|
 | `400` | 文件或请求参数不合法 |
-| `401` | 缺少或使用了无效访问密钥 |
+| `401` | 登录会话失效，或缺少/使用了无效访问密钥 |
 | `403` | 当前角色权限不足 |
 | `404` | 文档或任务不存在 |
 | `502` | 模型服务调用失败 |

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
@@ -31,6 +32,9 @@ class SearchHit:
     author: str | None = None
     source_updated_at: str | None = None
     lifecycle_status: str | None = None
+    document_type: str = "general"
+    service_name: str | None = None
+    tags: list[str] | None = None
 
 
 def _bm25_ranking(query: str, chunks: list[dict], limit: int) -> list[tuple[str, float]]:
@@ -128,7 +132,9 @@ class Retriever:
         alternate_queries: list[str] | None = None,
         candidate_limit: int | None = None,
         use_reranker: bool | None = None,
+        trace: dict[str, float] | None = None,
     ) -> list[SearchHit]:
+        retrieval_started = time.perf_counter()
         queries = list(dict.fromkeys(item.strip() for item in [query, *(alternate_queries or [])] if item.strip()))[:5]
         rerank_enabled = self.reranker.enabled and use_reranker is not False
         recall_limit = candidate_limit or max(self.reranker.settings.retrieval_candidate_limit, top_k * 4)
@@ -191,8 +197,11 @@ class Retriever:
         candidates = [chunk_id for chunk_id in candidate_ids if chunk_id in rows]
         rerank_scores: dict[str, float] = {}
         if rerank_enabled and candidates:
+            reranker_started = time.perf_counter()
             scores = self.reranker.score(query, [rows[chunk_id]["content"] for chunk_id in candidates])
             rerank_scores = dict(zip(candidates, scores, strict=True))
+            if trace is not None:
+                trace["reranker_ms"] = (time.perf_counter() - reranker_started) * 1000
 
         hits: list[SearchHit] = []
         for chunk_id in candidates:
@@ -220,6 +229,9 @@ class Retriever:
                     author=row.get("author"),
                     source_updated_at=row.get("source_updated_at"),
                     lifecycle_status=row.get("lifecycle_status"),
+                    document_type=row.get("document_type") or "general",
+                    service_name=row.get("service_name"),
+                    tags=self._decode_tags(row.get("tags_json")),
                 )
             )
         hits.sort(key=lambda hit: hit.score, reverse=True)
@@ -240,4 +252,20 @@ class Retriever:
             per_document[hit.document_id] = per_document.get(hit.document_id, 0) + 1
             if len(selected) >= top_k:
                 break
+        if trace is not None:
+            trace["retrieval_ms"] = (time.perf_counter() - retrieval_started) * 1000
         return selected
+
+    @staticmethod
+    def _decode_tags(raw: object) -> list[str]:
+        if not raw:
+            return []
+        if isinstance(raw, list):
+            return [str(item) for item in raw]
+        try:
+            import json
+
+            value = json.loads(str(raw))
+            return [str(item) for item in value] if isinstance(value, list) else []
+        except (TypeError, ValueError):
+            return []
